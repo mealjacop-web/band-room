@@ -247,7 +247,7 @@ function disc(label, ring, id) {
     '<circle cx="50" cy="50" r="1.8" class="d-hole"/></svg>';
 }
 
-const roomCover = (r) => cover({ seed: 'room:' + r.id, title: r.name, sub: r.subtitle || '합주예약 시스템', cat: catNo(r), tone: r.color });
+const roomCover = (r) => cover({ seed: 'room:' + r.id, title: r.name, sub: r.subtitle || '합주방', cat: catNo(r), tone: r.color });
 const songCover = (s) => cover({ seed: 'song:' + s.title + '|' + s.artist, title: s.title, sub: s.artist, cat: catNo(info()) + '-' + pad(songNo(s) || 0, 2), tone: SONG_TONES[hashStr(s.title + s.artist) % 3] });
 
 /* =================================================================== 토스트·시트 */
@@ -485,7 +485,7 @@ function renderChrome() {
   $('#deck').hidden = st.view !== 'room';
   const bar = $('#bar');
   if (st.view === 'shelf') {
-    bar.innerHTML = '<div class="wrap bar-in"><a class="brand" href="#shelf" aria-label="VERO MERO 합주예약 시스템">' +
+    bar.innerHTML = '<div class="wrap bar-in"><a class="brand" href="#shelf" aria-label="(주)베로메로음향산업 합주예약시스템">' +
       '<img class="logo vm logo-light" src="assets/veromero.png" width="1600" height="199" alt="VERO MERO"><img class="logo vm logo-dark" src="assets/veromero-dark.png" width="1600" height="199" alt="" aria-hidden="true"></a>' +
       nickChip() + '</div>';
   } else {
@@ -551,7 +551,7 @@ function addRoomSheet() {
   openSheet(sheetHead('새 방 판 꽂기', '합주방을 하나 더 만들어요. 판 커버는 이름과 색으로 자동으로 찍혀요.') +
     '<form id="roomAddF" novalidate>' +
     '<div class="field"><label for="raN">방 이름</label><input id="raN" maxlength="20" required placeholder="예: 뮤즈방" autofocus></div>' +
-    '<div class="field"><label for="raS">한 줄 소개</label><input id="raS" maxlength="30" placeholder="합주예약 시스템"></div>' +
+    '<div class="field"><label for="raS">한 줄 소개</label><input id="raS" maxlength="30" placeholder="자미로콰이 커버 밴드방"></div>' +
     '<fieldset class="swatches"><legend>판 색</legend>' + Object.keys(ROOM_COLORS).map((c, i) => '<label><input type="radio" name="raC" value="' + c + '"' + (i === 0 ? ' checked' : '') + '><span style="--sw:' + ROOM_COLORS[c] + '">' + { orange: '오렌지', mustard: '머스터드', mint: '민트', lavender: '라벤더' }[c] + '</span></label>').join('') + '</fieldset>' +
     (LIVE ? '<div class="field"><label for="raK">방장 비밀번호</label><input id="raK" type="password" autocomplete="current-password"></div>' : '<p class="hint">체험 모드라 이 기기 선반에만 꽂혀요.</p>') +
     '<div class="btnrow"><button class="btn solid wide" type="submit">선반에 꽂기</button></div></form>', (sh) => {
@@ -883,7 +883,7 @@ function adminForms() {
 function signoff() {
   return '<footer class="signoff wrap"><span class="so-groove" aria-hidden="true"></span><p class="so-lead">다음 합주에서 만나요.</p>' +
     '<span class="so-logo" role="img" aria-label="VERO MERO"><img src="assets/veromero.png" class="logo-light" width="1600" height="199" alt=""><img src="assets/veromero-dark.png" class="logo-dark" width="1600" height="199" alt=""></span>' +
-    '<p class="so-meta">베로메로가 만든 자미로콰이방 합주예약<br>' + (LIVE ? '모든 입력은 방 공용 시트에 저장돼요.' : '체험 모드 · 입력은 이 기기에만 저장돼요.') + '</p>' +
+    '<p class="so-meta">(주)베로메로음향산업 합주예약시스템<br>' + (LIVE ? '모든 입력은 방 공용 시트에 저장돼요.' : '체험 모드 · 입력은 이 기기에만 저장돼요.') + '</p>' +
     (st.view === 'shelf' ? '<p class="so-theme"><button type="button" class="textbtn" data-act="theme-cycle">화면 ' + TNAME[getTheme()] + '</button></p>' : '') + '</footer>';
 }
 

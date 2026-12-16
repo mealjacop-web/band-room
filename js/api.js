@@ -29,7 +29,7 @@ export const ROOM_COLORS = { orange: '#E4512B', mustard: '#D9A43A', mint: '#74BF
 export const DEFAULT_ROOM = 'jamiro';
 /* 체험 모드 첫 방 (Code.gs setup() 의 rooms 첫 줄과 같다) */
 export const ROOMS = [
-  { id: 'jamiro', name: '자미로콰이방', subtitle: '합주예약 시스템', color: 'orange', order: 1, active: true },
+  { id: 'jamiro', name: '자미로콰이방', subtitle: '자미로콰이 커버 밴드방', color: 'orange', order: 1, active: true },
 ];
 
 export class ApiError extends Error {

@@ -1,5 +1,5 @@
 /**
- * 자미로콰이방 합주예약 시스템 — 구글 시트 서버 (Google Apps Script 웹 앱)
+ * (주)베로메로음향산업 합주예약시스템 — 구글 시트 서버 (Google Apps Script 웹 앱)
  *
  * 합주방이 여러 개예요. rooms 탭에 방 한 줄씩, 나머지 탭은 줄마다 room 칸(방 id)으로 나뉘어요.
  *
@@ -130,7 +130,7 @@ function roomInfo_(r) {
 /** rooms 탭 → 방 목록(꺼진 방 포함). 탭이 아직 없으면(setup 전) 기본 방 하나. */
 function roomsAll_() {
   var sh = ss_().getSheetByName('rooms');
-  var rows = sh ? readTab_('rooms') : [{ id: DEFAULT_ROOM, name: '자미로콰이방', subtitle: '합주예약 시스템', color: 'orange', order: '1', active: 'TRUE' }];
+  var rows = sh ? readTab_('rooms') : [{ id: DEFAULT_ROOM, name: '자미로콰이방', subtitle: '자미로콰이 커버 밴드방', color: 'orange', order: '1', active: 'TRUE' }];
   return rows.filter(function (r) { return r.id; }).map(function (r) { var o = roomInfo_(r); o._row = r._row; return o; })
     .sort(function (a, b) { return a.order - b.order || (a.name < b.name ? -1 : 1); });
 }
@@ -562,7 +562,7 @@ function setup() {
 
   // 합주방: 하나도 없으면 기본 방
   if (!readTab_('rooms').length) {
-    appendObj_(tab_('rooms'), 'rooms', { id: DEFAULT_ROOM, name: '자미로콰이방', subtitle: '합주예약 시스템', color: 'orange', order: '1', active: 'TRUE' });
+    appendObj_(tab_('rooms'), 'rooms', { id: DEFAULT_ROOM, name: '자미로콰이방', subtitle: '자미로콰이 커버 밴드방', color: 'orange', order: '1', active: 'TRUE' });
   }
 
   // 방마다 합주 줄·목표 곡 수가 없으면 채운다. 있으면 건드리지 않는다.
