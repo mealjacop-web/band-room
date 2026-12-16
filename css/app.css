@@ -936,3 +936,114 @@ body.deck-away .toast { bottom: calc(24px + env(safe-area-inset-bottom)); }
   .release:has(.decor-tag) .kicker { margin-top: 58px; }
 }
 .ed { display: contents; }
+
+/* ------------------------------------------------------------ 자물쇠: 비닐 포장 · 봉인 스티커 · 잠금 화면
+   잠긴 방의 판은 아직 뜯지 않은 신보처럼: 비닐 포장 위 빛 띠, 놋쇠 자물쇠 스티커. 판(디스크)도 슬리브 안으로 쏙. */
+.ic-lock { width: 1.05em; height: 1.05em; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; vertical-align: -.14em; }
+
+.seal-wrap { position: absolute; inset: 0; z-index: 3; width: 100%; height: 100%; pointer-events: none; }
+.sw-film { fill: #fff; fill-opacity: .05; }
+.sw-glare { fill: #fff; fill-opacity: .17; }
+.sw-glare.thin { fill-opacity: .12; }
+.sw-edge { fill: none; stroke: #fff; stroke-opacity: .4; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.sw-crease { fill: none; stroke: #fff; stroke-opacity: .5; stroke-width: 1; vector-effect: non-scaling-stroke; }
+
+.seal-stk { /* 슬리브 입구(판이 나오는 쪽)에 걸쳐 붙인 봉인 */
+  position: absolute; z-index: 5; left: 67%; top: 24%; width: 27%; height: auto; overflow: visible; transform: rotate(9deg);
+  filter: drop-shadow(0 1px 1.5px rgba(20, 14, 8, .38));
+}
+.ss-paper { fill: #F4ECE0; }
+.ss-ring { fill: none; stroke: #1A1714; stroke-opacity: .32; stroke-width: .9; stroke-dasharray: 1.6 2.2; }
+.ss-txt { font-family: var(--mono); font-size: 7.4px; font-weight: 600; fill: #1A1714; }
+.ss-shackle { fill: none; stroke: #1A1714; stroke-width: 4.4; stroke-linecap: round; }
+.ss-body { fill: #D9A43A; stroke: #1A1714; stroke-width: 2.2; }
+.ss-shine { stroke: #F4ECE0; stroke-opacity: .6; stroke-width: 1.6; stroke-linecap: round; }
+.ss-key { fill: #1A1714; }
+
+/* 선반: 봉인된 판은 디스크를 덜 내놓고, 눌러 봐도 살짝만 */
+.lp.sealed .lp-disc { transform: translateX(-16%) rotate(-8deg); }
+.lp.sealed:hover .lp-disc, .lp.sealed:focus-visible .lp-disc { transform: translateX(-11%) rotate(4deg); }
+.lp.sealed:hover .seal-stk { transform: rotate(5deg) scale(1.03); }
+.seal-stk { transition: transform .35s cubic-bezier(.2, .8, .2, 1); }
+.hype-lock .hy-k { display: inline-flex; align-items: center; gap: 4px; }
+.hype-lock .hy-d b { font-size: 19px; }
+.lp-lock { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 700; color: var(--mustard-ink); }
+.lp-lock .ic-lock { width: 15px; height: 15px; }
+
+/* 비밀번호 칸 + 보기 단추 */
+.pw { position: relative; }
+.pw input { padding-right: 54px; font-size: 17px; letter-spacing: .02em; }
+.pw-eye {
+  position: absolute; right: 3px; top: 50%; transform: translateY(-50%); width: 44px; height: 44px;
+  display: grid; place-items: center; border: 0; border-radius: 10px; background: none; color: var(--sub); cursor: pointer;
+}
+.pw-eye:hover { color: var(--ink); }
+.pw-eye:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pw-eye svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.pw-eye .eye-x { display: none; }
+.pw-eye[aria-pressed="true"] .eye-x { display: inline; }
+.field label .ic-lock { margin-right: 5px; color: var(--mustard-ink); }
+
+/* 새 방 판 꽂기: 자물쇠 칸 */
+.ra-lock { margin: 0 0 var(--s4); padding: 14px 14px 2px; border-radius: 14px; background: var(--paper-2); }
+.ra-lock .field { margin-bottom: 0; }
+.ra-lock .hint { margin: 8px 0 12px; }
+
+/* 방장 책상: 자물쇠 */
+.lockset h3 { display: flex; align-items: center; gap: 6px; font-family: var(--serif); font-size: 18px; margin-bottom: 4px; }
+.lockset h3 .ic-lock { color: var(--mustard-ink); }
+.lockset .ls-state { margin: 0 0 var(--s3); }
+.lockset .ls-state b { color: var(--ink); font-weight: 600; }
+.lockset .field { margin-bottom: 0; }
+.lockset .ls-btns { margin-top: var(--s3); }
+.desk-box .lockset { margin-top: var(--s4); }
+.desk-lock .dl-l { display: inline-flex; align-items: center; gap: 10px; padding: 8px 0; }
+.desk-lock .dl-l > .ic-lock { width: 22px; height: 22px; color: var(--mustard-ink); }
+.desk-lock small { display: block; font-size: 13px; font-weight: 400; color: var(--sub); }
+
+/* 잠금 화면 (문 앞) */
+.door { max-width: 400px; margin: 0 auto; padding-top: var(--s4); padding-bottom: var(--s6); text-align: center; }
+.door-art { position: relative; width: 250px; height: 200px; margin: 4px auto 26px; }
+.door-sleeve {
+  position: absolute; left: 0; top: 0; width: 200px; height: 200px; z-index: 2; display: block; overflow: hidden;
+  border-radius: 3px; box-shadow: var(--sleeve-shadow); transition: transform .5s cubic-bezier(.2, .8, .2, 1);
+}
+.door-sleeve::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px rgba(26, 23, 20, .1); pointer-events: none; z-index: 5; }
+.door-disc { position: absolute; right: 0; top: 10px; width: 180px; height: 180px; z-index: 1; transition: transform .6s cubic-bezier(.2, .8, .2, 1); }
+.door-art > .seal-stk { left: 158px; top: 46px; width: 84px; }
+.door-art::after { /* 선반 판자 한 토막 */
+  content: ""; position: absolute; left: -20px; right: -20px; bottom: -14px; height: 14px; z-index: 3; border-radius: 2px;
+  background: var(--wood); border-top: 2px solid var(--wood-hi); box-shadow: 0 10px 14px -10px rgba(40, 24, 8, .7), inset 0 -3px 0 var(--wood-2);
+}
+.door-art.rattle .door-sleeve { animation: rattle .42s cubic-bezier(.36, .07, .19, .97); }
+.door-art.rattle .seal-stk { animation: rattle-stk .42s ease-out; }
+@keyframes rattle { 0%, 100% { transform: none; } 20% { transform: translateX(-5px) rotate(-1.2deg); } 40% { transform: translateX(4px) rotate(1deg); } 60% { transform: translateX(-3px) rotate(-.6deg); } 80% { transform: translateX(2px); } }
+@keyframes rattle-stk { 0%, 100% { transform: rotate(9deg); } 30% { transform: rotate(-4deg) scale(1.08); } 65% { transform: rotate(14deg); } }
+.door-art.opening .seal-stk { transform: translate(30%, -60%) rotate(48deg) scale(.9); opacity: 0; transition: transform .45s cubic-bezier(.5, 0, .75, 0), opacity .45s ease-in; }
+.door-art.opening .seal-wrap { opacity: 0; transition: opacity .4s ease-in .05s; }
+.door-art.opening .door-disc { transform: translateX(26px) rotate(150deg); }
+.door-k { display: inline-flex; align-items: center; gap: 6px; color: var(--mustard-ink); }
+.door-k .num { font-family: var(--mono); font-weight: 500; font-size: 13px; color: var(--sub); }
+.door-h { font-family: var(--serif); font-weight: 700; font-size: 32px; line-height: 1.25; letter-spacing: -.03em; margin: 6px 0 10px; }
+.door-h:focus { outline: none; }
+.door-lede { color: var(--sub); font-size: 15px; max-width: 24em; margin: 0 auto; }
+.door-lede > span:not(.door-sep) { display: inline-block; }
+@media (max-width: 479px) { .door-sep { display: none; } .door-lede > span:not(.door-sep) { display: block; } }
+.door-note {
+  margin: var(--s4) auto 0; padding: 12px 14px; border-radius: 14px; text-align: left; font-size: 15px; line-height: 1.5;
+  background: color-mix(in srgb, var(--mustard) 20%, var(--card)); color: var(--ink);
+}
+.door-f { margin-top: var(--s5); text-align: left; }
+.door-f .field { margin-bottom: 6px; }
+.door-msg { min-height: 22px; margin-bottom: var(--s3); font-size: 15px; font-weight: 600; color: var(--sub); }
+.door-msg.err { color: var(--accent-ink); }
+.door-msg.wait { color: var(--mustard-ink); }
+.door-foot { margin-top: var(--s3); font-size: 13px; color: var(--sub); }
+.door-alt { justify-content: center; margin-top: var(--s3); }
+.door-demo { margin-top: var(--s4); font-size: 13px; color: var(--sub); }
+.door-demo .textbtn { color: var(--sub); }
+body.at-door main { padding-bottom: 0; }
+@media (min-width: 600px) {
+  .door { padding-top: var(--s6); }
+  .door-h { font-size: 36px; }
+}

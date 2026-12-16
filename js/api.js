@@ -21,6 +21,17 @@
  *    api.load()               → 지금 방 데이터 (예전과 같은 모양). api.info 에 방 이름·색.
  *    api.send(action, body)   → { room, info } (방 관리는 { rooms, info })
  *
+ *  자물쇠(방 비밀번호):
+ *    방 읽기는 POST {action:'room', room, voter, ticket?, key?, pass?} — 쓰기와 같은 text/plain 이라 preflight 가 없고,
+ *    비밀번호가 주소(서버 로그·방문 기록)에 남지 않는다.
+ *    잠긴 방을 비밀번호로 열면 서버가 ticket(출입증)을 준다. 이 기기 localStorage('jamiro-pass')에 방마다 ticket 만 기억하고
+ *    다음부터 읽기·쓰기에 실어 보낸다. 방장이 비밀번호를 바꾸면 ticket 이 안 맞아서 error:'locked'(stale) → 다시 묻는다.
+ *    api.load({ pass })   잠금 화면에서 적은 비밀번호로 열기
+ *    api.forget(id)       이 기기에서 잠그기(로그아웃)
+ *    api.send('setLock', { key, pass })   방장: 걸기·바꾸기, pass '' 면 떼기. addRoom 에도 pass(선택).
+ *    선반 목록의 잠긴 방은 { …, locked:true, next:null, cover:null } (숫자·날짜·사진 없이).
+ *    체험 모드도 같은 규칙: SubtleCrypto SHA-256 으로 소금 친 해시만 이 기기에 저장, 10분에 10번까지.
+ *
  *  LP 꾸미기(판 커버 사진): api.send('setCover', { target:'room'|'song', songId?, image?, meta, remove?, key? })
  *    서버: 사진은 구글 드라이브, 화면에는 cover:{ url, meta } (info.cover · rooms[].cover · songs[].cover)
  *    체험 모드: 600px 로 줄인 사진(data URL)을 이 기기 localStorage 에. 공간이 모자라면 error:'quota'.
@@ -62,10 +73,65 @@ export const ROOMS = [
 ];
 
 export class ApiError extends Error {
-  constructor(code, message) {
+  constructor(code, message, extra) {
     super(message || code);
     this.code = code;
+    if (extra) Object.assign(this, extra); // 자물쇠: info, wrong, left, stale
   }
+}
+
+/* ------------------------------------------------------------------ 자물쇠 (Code.gs 와 같은 규칙) */
+
+export const LOCK_MIN = 4, LOCK_MAX = 20;
+const LOCK_TRIES = 10, LOCK_WINDOW_MS = 10 * 60 * 1000;
+
+/** 비밀번호 칸 정리. 빈 값은 '' (optional), 길이가 안 맞으면 invalid. */
+export function lockPass(v, optional) {
+  const p = String(v == null ? '' : v).replace(/[\u0000-\u001F\u007F]/g, '').trim();
+  if (!p) { if (optional) return ''; fail('invalid', '비밀번호를 적어 주세요'); }
+  if (p.length < LOCK_MIN || p.length > LOCK_MAX) fail('invalid', '방 비밀번호는 ' + LOCK_MIN + '~' + LOCK_MAX + '자로 정해 주세요');
+  return p;
+}
+
+/* SHA-256 → hex. 보통은 SubtleCrypto, 안전하지 않은 주소(http://192.168…)에서는 아래 작은 구현으로. */
+const K256 = [0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2];
+function sha256Js(bytes) {
+  const l = bytes.length, n = ((l + 9 + 63) >> 6) << 6, m = new Uint8Array(n);
+  m.set(bytes); m[l] = 0x80;
+  const dv = new DataView(m.buffer);
+  dv.setUint32(n - 4, l * 8); dv.setUint32(n - 8, Math.floor(l / 0x20000000));
+  const H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19], w = new Uint32Array(64);
+  const rr = (x, k) => (x >>> k) | (x << (32 - k));
+  for (let o = 0; o < n; o += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(o + i * 4);
+    for (let i = 16; i < 64; i++) w[i] = (w[i - 16] + (rr(w[i - 15], 7) ^ rr(w[i - 15], 18) ^ (w[i - 15] >>> 3)) + w[i - 7] + (rr(w[i - 2], 17) ^ rr(w[i - 2], 19) ^ (w[i - 2] >>> 10))) >>> 0;
+    let [a, b, c, d, e, f, g, h] = H;
+    for (let i = 0; i < 64; i++) {
+      const t1 = (h + (rr(e, 6) ^ rr(e, 11) ^ rr(e, 25)) + ((e & f) ^ (~e & g)) + K256[i] + w[i]) >>> 0;
+      const t2 = ((rr(a, 2) ^ rr(a, 13) ^ rr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    [a, b, c, d, e, f, g, h].forEach((v, i) => { H[i] = (H[i] + v) >>> 0; });
+  }
+  return H.map((v) => v.toString(16).padStart(8, '0')).join('');
+}
+export async function sha256Hex(s) {
+  const bytes = new TextEncoder().encode(String(s));
+  try {
+    if (crypto && crypto.subtle) {
+      const buf = await crypto.subtle.digest('SHA-256', bytes);
+      return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+  } catch (e) { /* 아래로 */ }
+  return sha256Js(bytes);
+}
+const lockHashOf = (salt, pass) => sha256Hex(salt + ':' + pass);
+const ticketOf = (r) => sha256Hex('ticket:' + r.lockHash + ':' + r.lockSalt);
+async function newLock(pass) {
+  const a = new Uint8Array(16);
+  crypto.getRandomValues(a);
+  const salt = Array.from(a, (b) => b.toString(16).padStart(2, '0')).join('');
+  return { lockSalt: salt, lockHash: await lockHashOf(salt, pass) };
 }
 
 const TIMEOUT_MS = 15000;
@@ -154,7 +220,7 @@ function todayIso() {
   const d = new Date();
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
-function fail(code, message) { throw new ApiError(code, message); }
+function fail(code, message, extra) { throw new ApiError(code, message, extra); }
 
 /** 저장본(투표자 id 포함) → 화면용 (투표자 id 대신 mine 플래그) */
 export function sanitize(store, voter) {
@@ -285,7 +351,11 @@ function normColor(v) {
 }
 function roomInfo(r) {
   const color = normColor(r.color) || 'orange';
-  return { id: r.id, name: r.name || r.id, subtitle: r.subtitle || '', color, colorHex: ROOM_COLORS[color], order: Number(r.order) || 0, cover: coverOut(r.cover) };
+  return { id: r.id, name: r.name || r.id, subtitle: r.subtitle || '', color, colorHex: ROOM_COLORS[color], order: Number(r.order) || 0, cover: coverOut(r.cover), locked: !!r.lockHash };
+}
+/** 잠긴 방 밖에서 보이는 것 (Code.gs sealed_ 와 같다) */
+function sealedInfo(r) {
+  return { ...roomInfo(r), cover: null, locked: true };
 }
 const byOrder = (a, b) => (Number(a.order) || 0) - (Number(b.order) || 0) || (a.name < b.name ? -1 : 1);
 
@@ -316,10 +386,16 @@ function reduceRooms(db, b) {
     if (!id) id = 'room-' + Math.random().toString(36).slice(2, 8);
     if (db.rooms.some((r) => r.id === id)) fail('invalid', '이미 있는 방 id 예요');
     const order = db.rooms.reduce((m, r) => Math.max(m, Number(r.order) || 0), 0) + 1;
-    const row = { id, name, subtitle: clean(b.subtitle, ROOM_LIM.subtitle), color, order, active: true };
+    const row = { id, name, subtitle: clean(b.subtitle, ROOM_LIM.subtitle), color, order, active: true, ...(b._lock || {}) };
     db.rooms.push(row);
     db.data[id] = seed(NEW_ROOM_EVENTS);
     return row;
+  }
+  if (b.action === 'setLock') {
+    const lr = db.rooms.find((x) => x.id === clean(b.room || b.id, 24));
+    if (!lr) fail('no_room');
+    if (b._lock) Object.assign(lr, b._lock); else { delete lr.lockHash; delete lr.lockSalt; }
+    return lr;
   }
   // setRoom
   const r = db.rooms.find((x) => x.id === clean(b.id, 24));
@@ -335,8 +411,12 @@ function reduceRooms(db, b) {
 /* ------------------------------------------------------------------ 어댑터 */
 
 const ROOM_KEY = 'jamiro-room';      // 마지막으로 고른 방
-const DEMO_KEY = 'jamiro-demo-v2';   // { rooms:[…], data:{ [방 id]: 저장본 } }
+const DEMO_KEY = 'jamiro-demo-v2';
+const readJson = (k) => { try { return JSON.parse(localStorage.getItem(k)) || {}; } catch (e) { return {}; } };
+const writeJson = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* 무시 */ } };   // { rooms:[…], data:{ [방 id]: 저장본 } }
 const DEMO_KEY_V1 = 'jamiro-demo-room-v1'; // 방이 하나뿐이던 때 → jamiro 방으로 옮긴다
+const DEMO_FAIL_KEY = 'jamiro-demo-lockfail'; // 체험 모드: 방마다 틀린 횟수 { [방 id]: { n, t } }
+const PASS_KEY = 'jamiro-pass';               // 이 기기에 기억한 출입증 { [방 id]: ticket }
 
 function createDemo(voter) {
   let mem = null;
@@ -369,7 +449,26 @@ function createDemo(voter) {
     if (!r || r.active === false) fail('no_room');
     return r;
   };
-  const list = (db) => db.rooms.filter((r) => r.active !== false).sort(byOrder).map((r) => ({ ...roomInfo(r), ...roomStats(db.data[r.id]) }));
+  const list = (db) => db.rooms.filter((r) => r.active !== false).sort(byOrder).map((r) => (r.lockHash ? { ...sealedInfo(r), next: null } : { ...roomInfo(r), ...roomStats(db.data[r.id]) }));
+  /* 잠긴 방 문 앞 (Code.gs gate_ 와 같다). 체험 모드는 방장 비밀번호가 없어서 pass · ticket 만. */
+  const gate = async (r, c) => {
+    if (!r.lockHash) return '';
+    const ticket = await ticketOf(r);
+    if (c.ticket && c.ticket === ticket) return ticket;
+    const pass = String(c.pass == null ? '' : c.pass).replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 64);
+    const door = sealedInfo(r);
+    if (!pass) fail('locked', '잠긴 방이에요', { info: door, stale: !!c.ticket });
+    const fails = readJson(DEMO_FAIL_KEY);
+    const now = Date.now();
+    let f = fails[r.id] && now - fails[r.id].t < LOCK_WINDOW_MS ? fails[r.id] : { n: 0, t: now };
+    if (f.n >= LOCK_TRIES) fail('too_many', '너무 여러 번 틀렸어요', { info: door });
+    if ((await lockHashOf(r.lockSalt, pass)) === r.lockHash) { delete fails[r.id]; writeJson(DEMO_FAIL_KEY, fails); return ticket; }
+    f = { n: f.n + 1, t: now }; // 틀릴 때마다 10분 다시 센다 (서버 CacheService 와 같다)
+    fails[r.id] = f; writeJson(DEMO_FAIL_KEY, fails);
+    await wait(400);
+    if (f.n >= LOCK_TRIES) fail('too_many', '너무 여러 번 틀렸어요', { info: door });
+    fail('locked', '비밀번호가 달라요', { info: door, wrong: true, left: LOCK_TRIES - f.n });
+  };
   return {
     mode: 'demo',
     async listRooms() {
@@ -377,22 +476,27 @@ function createDemo(voter) {
       mem = null;
       return list(read());
     },
-    async load(room) {
+    async load(room, creds = {}) {
       await wait(160);
       mem = null; // 다른 탭에서 바꾼 것도 읽는다
       const db = read();
       const r = roomOf(db, room);
-      return { room: sanitize(db.data[r.id], voter), info: roomInfo(r) };
+      const ticket = await gate(r, creds);
+      return { room: sanitize(db.data[r.id], voter), info: roomInfo(r), ticket };
     },
     async send(action, payload, room) {
       await wait(220);
       const db = JSON.parse(JSON.stringify(read()));
-      if (action === 'addRoom' || action === 'setRoom') {
-        const r = reduceRooms(db, { ...payload, action });
+      if (action === 'addRoom' || action === 'setRoom' || action === 'setLock') {
+        // 체험 모드 방 관리는 이 기기 누구나 (서버에서는 방장 비밀번호)
+        const b = { ...payload, action, room: payload.room || room };
+        if (action !== 'setRoom') { const p = lockPass(payload.pass, true); if (p) b._lock = await newLock(p); }
+        const r = reduceRooms(db, b);
         write(db);
         return { rooms: list(db), info: roomInfo(r) };
       }
       const r = roomOf(db, room);
+      await gate(r, payload);
       const store = db.data[r.id];
       if (action === 'setCover') {
         // 체험 모드: 방 커버는 이 기기 누구나, 곡 커버는 올린 사람만
@@ -440,7 +544,10 @@ async function fetchJson(url, init, timeout) {
   if (!res.ok) throw new ApiError('network', 'HTTP ' + res.status);
   let data;
   try { data = await res.json(); } catch (e) { throw new ApiError('bad_response'); }
-  if (!data || data.ok === false) throw new ApiError((data && data.error) || 'bad_response', data && data.message);
+  if (!data || data.ok === false) {
+    const extra = data ? { info: data.info || null, wrong: !!data.wrong, left: data.left, stale: !!data.stale } : null;
+    throw new ApiError((data && data.error) || 'bad_response', data && data.message, extra);
+  }
   return data;
 }
 
@@ -452,10 +559,11 @@ function createLive(baseUrl, voter) {
       const data = await fetchJson(baseUrl + sep + 'action=rooms&t=' + Date.now(), { method: 'GET', cache: 'no-store' });
       return data.rooms || [];
     },
-    async load(room) {
-      const url = baseUrl + sep + 'action=room&room=' + encodeURIComponent(room) + '&voter=' + encodeURIComponent(voter) + '&t=' + Date.now();
-      const data = await fetchJson(url, { method: 'GET', cache: 'no-store' });
-      return { room: data.room, info: data.info || null };
+    async load(room, creds = {}) {
+      // 방 읽기도 POST(text/plain): preflight 없이, 비밀번호·출입증이 주소에 남지 않게
+      const body = JSON.stringify({ action: 'room', room, voter, ...creds });
+      const data = await fetchJson(baseUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body, cache: 'no-store' });
+      return { room: data.room, info: data.info || null, ticket: data.ticket || '' };
     },
     async send(action, payload, room) {
       const body = JSON.stringify({ ...payload, action, room, voter });
@@ -477,6 +585,9 @@ export function createApi(url) {
   const u = String(url || "").trim();
   const impl = u ? createLive(u, voter) : createDemo(voter);
   let room = savedRoom();
+  const passes = () => readJson(PASS_KEY);
+  const ticketFor = (id) => passes()[id] || '';
+  const remember = (id, t) => { const all = passes(); if (t) all[id] = t; else delete all[id]; writeJson(PASS_KEY, all); };
   const api = {
     mode: impl.mode,
     voter,
@@ -493,19 +604,47 @@ export function createApi(url) {
       this.rooms = list;
       return list;
     },
-    /** 지금 방 데이터 (예전 room 모양 그대로) */
-    async load() {
+    adminKey: '',  // 방장으로 들어와 있으면 화면이 채운다 → 잠긴 방도 그냥 열린다
+    /** 이 기기에 이 방 출입증이 있나 */
+    hasPass(id) { return !!ticketFor(id || room); },
+    /** 이 기기에서 잠그기(로그아웃) */
+    forget(id) { remember(id || room, ''); },
+    /** 지금 방 데이터 (예전 room 모양 그대로). opts.pass: 잠금 화면에서 적은 비밀번호 */
+    async load(opts = {}) {
       if (!room) throw new ApiError('no_room');
       const asked = room;
-      const res = await impl.load(asked);
+      const ticket = ticketFor(asked);
+      const creds = {};
+      if (opts.pass) creds.pass = opts.pass;
+      else if (ticket) creds.ticket = ticket;
+      if (this.adminKey) creds.key = this.adminKey;
+      let res;
+      try {
+        res = await impl.load(asked, creds);
+      } catch (e) {
+        if (e.code === 'locked' && creds.ticket) { remember(asked, ''); e.stale = true; } // 방장이 비밀번호를 바꿨다
+        if ((e.code === 'locked' || e.code === 'too_many') && e.info && asked === room) this.info = e.info;
+        throw e;
+      }
+      if (res.ticket) remember(asked, res.ticket); else if (ticket && res.info && !res.info.locked) remember(asked, '');
       if (asked === room && res.info) this.info = res.info;
       return res.room;
     },
-    /** 쓰기. 방 관리(addRoom/setRoom)가 아니면 지금 방에 쓴다. */
+    /** 쓰기. 방 관리(addRoom/setRoom/setLock)가 아니면 지금 방에 쓴다. 잠긴 방이면 출입증을 실어 보낸다. */
     async send(action, payload) {
       const admin = action === 'addRoom' || action === 'setRoom';
       if (!admin && !room) throw new ApiError('no_room');
-      const res = await impl.send(action, payload, room);
+      const body = { ...payload };
+      const ticket = admin ? '' : ticketFor(room);
+      if (ticket && body.ticket == null) body.ticket = ticket;
+      let res;
+      try {
+        res = await impl.send(action, body, room);
+      } catch (e) {
+        if (e.code === 'locked' && ticket) { remember(room, ''); e.stale = true; }
+        throw e;
+      }
+      if (action === 'setLock' && res && res.info && !res.info.locked) remember(res.info.id, '');
       if (res && res.rooms) this.rooms = res.rooms;
       if (res && res.info && res.info.id === room) {
         this.info = res.info;
@@ -539,6 +678,8 @@ export function errorText(err) {
     too_big: '사진이 너무 커요. 다른 사진으로 골라 주세요',
     bad_image: '사진을 읽지 못했어요. 다른 사진으로 골라 주세요',
     drive: '사진을 드라이브에 저장하지 못했어요. 방장에게 알려 주세요',
+    locked: '잠긴 방이에요. 비밀번호를 아는 멤버만 들어올 수 있어요',
+    too_many: '너무 여러 번 틀렸어요. 10분쯤 뒤에 다시 해 주세요',
   };
   if ((code === 'invalid' || code === 'drive') && err.message && err.message !== code) return err.message;
   return map[code] || (err && err.message) || '알 수 없는 문제가 생겼어요';

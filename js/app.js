@@ -1,4 +1,4 @@
-import { createApi, errorText, normCoverMeta, COVER_FILTERS, COVER_STICKERS, PARTS, PART_NAME, ROOM_COLORS, ytSearch } from './api.js';
+import { createApi, errorText, normCoverMeta, COVER_FILTERS, COVER_STICKERS, PARTS, PART_NAME, ROOM_COLORS, ytSearch, LOCK_MIN, LOCK_MAX } from './api.js';
 import { FILTER_NAME, STICKER_NAME, STICKER_HOME, photoCover, overlayHtml, stickerThumb, clampCrop, drawPhoto, exportJpeg, loadPhoto } from './cover.js';
 
 /* ===================================================================
@@ -9,6 +9,8 @@ import { FILTER_NAME, STICKER_NAME, STICKER_HOME, photoCover, overlayHtml, stick
  *  #room-<id>/<섹션>          그 섹션으로 (crate, mine, kakao, flash, past, notes, desk)
  *  #room-<id>/song-<곡 id>    곡 판을 뒤집은 B면 (파트 트랙리스트)
  *  LP 꾸미기                  판 커버에 우리 사진 붙이기 (방 판: 방장 · 곡 판: 올린 사람 또는 방장)
+ *  자물쇠                     방장이 방에 비밀번호를 걸면 선반의 판은 비닐 포장 + 봉인 스티커, 들어가면 잠금 화면.
+ *                             한 번 열면 이 기기에 출입증을 기억해요 (방장 책상 → 이 기기에서 잠그기).
  * =================================================================== */
 
 const api = createApi(window.BAND_API_URL);
@@ -53,7 +55,9 @@ const st = {
   kakaoOpen: false,
   adminKey: (() => { try { return sessionStorage.getItem('jamiro-admin') || ''; } catch (e) { return ''; } })(),
   adminSugg: null,
+  locked: null,      // 잠긴 방 문 앞이면 { stale?, out?, msg? }
 };
+api.adminKey = st.adminKey;
 
 /* =================================================================== 체험 모드 전용: 예시 곡 · 번개 투표 열기
  * 실제 데이터에는 절대 들어가지 않아요. 이 브라우저 안에서만, 화면에만 겹쳐 보여요. */
@@ -268,6 +272,37 @@ const canDecorRoom = () => !LIVE || !!st.adminKey;
 const canDecorSong = (s) => !!s && (s.ex ? !LIVE : (!!s.mine || (LIVE && !!st.adminKey)));
 const decorTag = (t, id, label) => '<button type="button" class="decor-tag" data-act="decor" data-t="' + t + '"' + (id ? ' data-id="' + esc(id) + '"' : '') + ' aria-label="' + esc(label) + '"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l4.2-1 10-10a2.1 2.1 0 0 0-3-3l-10 10z"/><path d="M13.5 7.5l3 3"/></svg>LP 꾸미기</button>';
 
+/* =================================================================== 자물쇠: 비닐 포장 + 봉인 스티커 (평평한 색면·선으로만) */
+
+const LOCK_ICON = '<svg class="ic-lock" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/><rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M12 14.6v2.2"/></svg>';
+let sealN = 0;
+/** 비닐 포장: 비스듬한 빛 띠 두 줄 + 가장자리 반짝임 + 모서리 주름 */
+const wrapHtml = () => '<svg class="seal-wrap" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">' +
+  '<rect x="0" y="0" width="100" height="100" class="sw-film"/>' +
+  '<polygon points="60,0 71,0 29,100 18,100" class="sw-glare"/><polygon points="77,0 80,0 38,100 35,100" class="sw-glare thin"/>' +
+  '<rect x=".7" y=".7" width="98.6" height="98.6" class="sw-edge"/>' +
+  '<path d="M86 0 L100 13 M91.5 0 L100 7.5 M0 88 L9 100" class="sw-crease"/></svg>';
+/** 봉인 스티커: 종이 동그라미 + 둘레 글자 + 놋쇠 자물쇠 */
+function sealSticker() {
+  const id = 'sk' + (++sealN);
+  return '<svg class="seal-stk" viewBox="0 0 100 100" aria-hidden="true">' +
+    '<circle cx="50" cy="50" r="47" class="ss-paper"/><circle cx="50" cy="50" r="33" class="ss-ring"/>' +
+    '<path id="' + id + '" d="M50 12 a38 38 0 1 1 -.01 0" fill="none"/>' +
+    '<text class="ss-txt"><textPath href="#' + id + '" textLength="234" lengthAdjust="spacing">MEMBERS ONLY · 멤버 전용 · MEMBERS ONLY · 멤버 전용 ·</textPath></text>' +
+    '<path d="M41 46V39.5a9 9 0 0 1 18 0V46" class="ss-shackle"/>' +
+    '<rect x="33.5" y="44.5" width="33" height="25" rx="4.5" class="ss-body"/>' +
+    '<path d="M37.5 49.5h25" class="ss-shine"/>' +
+    '<circle cx="50" cy="55.6" r="3.4" class="ss-key"/><rect x="48.55" y="56.5" width="2.9" height="7" rx="1.3" class="ss-key"/></svg>';
+}
+
+/** 비밀번호 칸 + 보기/숨기기 (44px) */
+function pwField(id, label, opts = {}) {
+  return '<div class="field"><label for="' + id + '">' + label + '</label><div class="pw">' +
+    '<input id="' + id + '" type="password" ' + (opts.ac ? 'autocomplete="' + opts.ac + '"' : 'autocomplete="off"') + ' autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="' + (opts.max || 64) + '"' + (opts.ph ? ' placeholder="' + esc(opts.ph) + '"' : '') + (opts.af ? ' autofocus' : '') + (opts.desc ? ' aria-describedby="' + opts.desc + '"' : '') + '>' +
+    '<button type="button" class="pw-eye" data-act="pw-eye" data-for="' + id + '" aria-label="비밀번호 보기" aria-pressed="false">' +
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path class="eye-o" d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle class="eye-o" cx="12" cy="12" r="2.8"/><path class="eye-x" d="M4 4l16 16"/></svg></button></div></div>';
+}
+
 /* =================================================================== 토스트·시트 */
 
 /* 사진 커버를 못 불러오면(지워졌거나 공유가 꺼졌거나) 아래 타이포 커버가 보이게 */
@@ -359,6 +394,7 @@ async function act(action, payload, optimistic, opts = {}) {
   } catch (e) {
     if (api.currentRoom !== roomId) { setTimeout(() => refresh(), 0); return false; }
     if (e.code === 'no_room') { toast(errorText(e), 'error'); goShelf(); return false; }
+    if (e.code === 'locked') { showLocked({ stale: !!e.stale }); return false; }
     st.room = snap;
     renderRoomAll();
     toast(errorText(e), 'error');
@@ -395,6 +431,7 @@ let loading = false;
 async function refresh(manual) {
   if (st.view === 'shelf') { if (manual) loadRooms(); return; }
   if (st.view !== 'room' || loading || st.inflight > 0) return;
+  if (st.locked) return; // 문 앞: 비밀번호를 적는 중이면 그대로 둔다
   loading = true;
   spin(true);
   const roomId = api.currentRoom;
@@ -408,6 +445,7 @@ async function refresh(manual) {
   } catch (e) {
     if (api.currentRoom !== roomId) { setTimeout(() => refresh(), 0); return; }
     if (e.code === 'no_room') { toast(errorText(e), 'error'); goShelf(); return; }
+    if (e.code === 'locked' || e.code === 'too_many') { showLocked({ stale: !!e.stale, wait: e.code === 'too_many' }); return; }
     st.err = e;
     if (!st.room && LIVE) {
       try { const c = JSON.parse(localStorage.getItem(cacheKey())); if (c && c.songs) { st.room = c; st.stale = true; } } catch (x) { /* 무시 */ }
@@ -472,7 +510,7 @@ function enterRoom(id) {
   api.currentRoom = id;
   st.view = 'room';
   if (changed || !st.room) {
-    st.room = null; st.loaded = false; st.err = null; st.stale = false;
+    st.room = null; st.loaded = false; st.err = null; st.stale = false; st.locked = null;
     st.adminSugg = null; st.ev = ''; st.q = ''; st.pastOpen = {};
   }
   renderChrome();
@@ -508,7 +546,8 @@ function renderChrome() {
   document.body.dataset.view = st.view;
   $('#v-shelf').hidden = st.view !== 'shelf';
   $('#room').hidden = st.view !== 'room';
-  $('#deck').hidden = st.view !== 'room';
+  $('#deck').hidden = st.view !== 'room' || !!st.locked;
+  document.body.classList.toggle('at-door', st.view === 'room' && !!st.locked);
   const bar = $('#bar');
   if (st.view === 'shelf') {
     bar.innerHTML = '<div class="wrap bar-in"><a class="brand" href="#shelf" aria-label="(주)베로메로음향산업 합주예약시스템">' +
@@ -538,6 +577,7 @@ function renderNet() {
 /* =================================================================== 선반 */
 
 function hype(r) {
+  if (r.locked) return '<span class="hype hype-lock"><span class="hy-k">' + LOCK_ICON + '잠긴 방</span><span class="hy-d"><b>봉인된 판</b></span><span class="hy-s">비밀번호를 아는 멤버만 열어요</span></span>';
   const when = r.next ? (r.next.date ? '<b class="num">' + md(r.next.date) + '</b> ' + WD[pd(r.next.date).getDay()] : '<b>날짜 정하는 중</b>') : '<b>쉬는 중</b>';
   return '<span class="hype"><span class="hy-k">다음 합주</span><span class="hy-d">' + when + '</span>' +
     '<span class="hy-s">곡 <b class="num">' + (r.songs || 0) + '</b> · 확정 <b class="num">' + (r.confirmed || 0) + '</b>' + (r.next && r.next.date ? ' · 갈게요 <b class="num">' + (r.going || 0) + '</b>' : '') + '</span></span>';
@@ -558,6 +598,14 @@ function renderShelf() {
   } else {
     h += '<ul class="shelf">' + st.rooms.map((r, i) => {
       const last = r.id === api.currentRoom;
+      if (r.locked) {
+        // 잠긴 방: 비닐 포장 + 봉인 스티커. 사진·숫자·날짜는 선반에 내놓지 않는다.
+        const open = api.hasPass(r.id);
+        return '<li class="shelf-i" style="--i:' + i + '"><a class="lp sealed" href="' + roomHash(r.id) + '" aria-label="' + esc(r.name + ' 판 꺼내기. 잠긴 방' + (open ? ', 이 기기는 열려 있어요' : ', 비밀번호가 필요해요')) + '">' +
+          '<span class="lp-disc">' + disc(roomHex(r), r.name + ' · ' + catNo(r) + ' · ', 'r' + i) + '</span>' +
+          '<span class="lp-sleeve">' + roomCoverBase(r) + wrapHtml() + hype(r) + '</span>' + sealSticker() + '</a>' +
+          '<p class="lp-cap"><span class="lp-name">' + esc(r.name) + '</span>' + (open ? '<span class="lp-lock">' + LOCK_ICON + '이 기기는 열려 있어요</span>' : '<span class="lp-sub">' + esc(r.subtitle || '') + '</span>') + '</p></li>';
+      }
       return '<li class="shelf-i" style="--i:' + i + '"><a class="lp" href="' + roomHash(r.id) + '" aria-label="' + esc(r.name + ' 판 꺼내기. ' + (r.next ? (r.next.date ? '다음 합주 ' + mdK(r.next.date) : '날짜 정하는 중') : '') + ', 곡 ' + (r.songs || 0) + ', 확정 ' + (r.confirmed || 0) + (r.next && r.next.date ? ', 갈게요 ' + (r.going || 0) : '')) + '">' +
         '<span class="lp-disc">' + disc(roomHex(r), r.name + ' · ' + catNo(r) + ' · ', 'r' + i) + '</span>' +
         '<span class="lp-sleeve' + (titleLow(r.cover) ? ' hype-up' : '') + '">' + roomCover(r) + hype(r) + '</span></a>' +
@@ -579,20 +627,24 @@ function addRoomSheet() {
     '<div class="field"><label for="raN">방 이름</label><input id="raN" maxlength="20" required placeholder="예: 뮤즈방" autofocus></div>' +
     '<div class="field"><label for="raS">한 줄 소개</label><input id="raS" maxlength="30" placeholder="자미로콰이 커버 밴드방"></div>' +
     '<fieldset class="swatches"><legend>판 색</legend>' + Object.keys(ROOM_COLORS).map((c, i) => '<label><input type="radio" name="raC" value="' + c + '"' + (i === 0 ? ' checked' : '') + '><span style="--sw:' + ROOM_COLORS[c] + '">' + { orange: '오렌지', mustard: '머스터드', mint: '민트', lavender: '라벤더' }[c] + '</span></label>').join('') + '</fieldset>' +
+    '<div class="ra-lock">' + pwField('raL', LOCK_ICON + '자물쇠 <small>선택 · ' + LOCK_MIN + '~' + LOCK_MAX + '자</small>', { max: LOCK_MAX, ph: '비워 두면 누구나 들어와요', desc: 'raLh', ac: 'new-password' }) +
+    '<p class="hint" id="raLh">채우면 비밀번호를 아는 멤버만 들어와요. 선반의 판에는 봉인 스티커가 붙어요.</p></div>' +
     (LIVE ? '<div class="field"><label for="raK">방장 비밀번호</label><input id="raK" type="password" autocomplete="current-password"></div>' : '<p class="hint">체험 모드라 이 기기 선반에만 꽂혀요.</p>') +
     '<div class="btnrow"><button class="btn solid wide" type="submit">선반에 꽂기</button></div></form>', (sh) => {
     sh.querySelector('#roomAddF').addEventListener('submit', async (e) => {
       e.preventDefault();
       const name = $('#raN').value.trim();
       if (!name) { toast('방 이름을 적어 주세요', 'error'); return; }
+      const pass = $('#raL').value.trim();
+      if (pass && (pass.length < LOCK_MIN || pass.length > LOCK_MAX)) { toast('자물쇠 비밀번호는 ' + LOCK_MIN + '~' + LOCK_MAX + '자로 정해 주세요', 'error'); $('#raL').focus(); return; }
       const btn = sh.querySelector('button[type=submit]');
       btn.disabled = true;
       try {
-        const res = await api.send('addRoom', { key: LIVE ? $('#raK').value : '', name, subtitle: $('#raS').value.trim(), color: (sh.querySelector('input[name=raC]:checked') || {}).value || 'orange' });
+        const res = await api.send('addRoom', { key: LIVE ? $('#raK').value : '', name, subtitle: $('#raS').value.trim(), color: (sh.querySelector('input[name=raC]:checked') || {}).value || 'orange', pass });
         st.rooms = res.rooms || st.rooms;
         closeSheet();
         if (st.view === 'shelf') renderShelf(); else location.hash = '#shelf';
-        toast(josa(name, '을/를') + ' 선반에 꽂았어요');
+        toast(pass ? name + ' 판에 자물쇠를 채워 꽂았어요' : josa(name, '을/를') + ' 선반에 꽂았어요');
       } catch (err) {
         btn.disabled = false;
         toast(errorText(err), 'error');
@@ -879,6 +931,10 @@ function deskHtml() {
   let h = '<section class="sec desk" id="desk" aria-labelledby="h-desk"><div class="sec-h"><p class="kicker">설정</p><h2 id="h-desk">방장 책상</h2></div>';
   h += '<div class="desk-row"><span>화면</span><div class="seg3" role="group" aria-label="화면 테마">' + THEMES.map((t) => '<button type="button" data-act="theme" data-t="' + t + '" aria-pressed="' + (th === t) + '">' + TNAME[t] + '</button>').join('') + '</div></div>';
   h += '<div class="desk-row"><span>처음 안내</span><button type="button" class="textbtn" data-act="guide-again">이용 안내 다시 보기</button></div>';
+  if (info().locked && api.hasPass()) {
+    h += '<div class="desk-row desk-lock"><span class="dl-l">' + LOCK_ICON + '<span>잠긴 방<small>이 기기는 비밀번호를 기억하고 있어요</small></span></span>' +
+      '<button type="button" class="btn" data-act="lock-out">이 기기에서 잠그기</button></div>';
+  }
   if (canDecorRoom()) {
     const r = info();
     h += '<div class="desk-row desk-cover"><span class="dc-l"><span class="dc-sleeve">' + roomCover(r) + '</span><span>판 커버<small>' + (r.cover ? '우리 사진이 붙어 있어요' : '이름과 색으로 찍은 기본 커버예요') + (LIVE ? '' : ' · 이 기기에만 저장돼요') + '</small></span></span>' +
@@ -888,7 +944,8 @@ function deskHtml() {
     const f = flashEvent(), o = flashOverride();
     h += '<div class="desk-box"><p class="desk-k">체험용 방장 도구</p><p class="hint">체험 모드는 서버가 없어서 공지·합주 정보 저장이 꺼져 있어요. 대신 이 기기 화면에서만 아래를 해 볼 수 있어요.</p>' +
       '<div class="desk-row"><span>예시 곡</span><button type="button" class="btn" data-act="ex-toggle-btn" aria-pressed="' + !!ex.on + '">' + (ex.on ? '예시 곡 숨기기' : '예시 곡 보기') + '</button></div>' +
-      (f && !(R().events.find((x) => x.kind === 'flash') || {}).voteFrom ? '<div class="desk-row"><span>번개 투표</span><button type="button" class="btn" data-act="demo-flash" aria-pressed="' + !!o + '">' + (o ? '투표 닫기' : '다음 두 달 투표 열기') + '</button></div>' : '') + '</div>';
+      (f && !(R().events.find((x) => x.kind === 'flash') || {}).voteFrom ? '<div class="desk-row"><span>번개 투표</span><button type="button" class="btn" data-act="demo-flash" aria-pressed="' + !!o + '">' + (o ? '투표 닫기' : '다음 두 달 투표 열기') + '</button></div>' : '') +
+      lockForm() + '</div>';
   } else if (!st.adminKey) {
     h += '<form id="adF" class="inline-form"><div class="field"><label for="adP">방장 비밀번호</label><input id="adP" type="password" autocomplete="current-password"></div><button class="btn" type="submit">들어가기</button></form><p class="hint" id="adMsg" role="status"></p>';
   } else {
@@ -905,6 +962,7 @@ function adminForms() {
   const e0 = evs.find((x) => x.id === st.adEv) || evs[0] || {};
   const am = st.adMonth || todayIso().slice(0, 7);
   return '<p class="hint">관리자로 들어와 있어요. 모든 곡 내리기와 모든 자리 비우기를 할 수 있어요. <button type="button" class="textbtn" data-act="admin-out">나가기</button></p>' +
+    '<div class="adform">' + lockForm() + '</div>' +
     '<form id="ntF" class="adform"><h3>달별 공지</h3><div class="field"><label for="ntM">달</label><div class="select"><select id="ntM">' + months.map((m) => '<option value="' + m + '"' + (m === am ? ' selected' : '') + '>' + m.slice(0, 4) + '년 ' + +m.slice(5) + '월</option>').join('') + '</select></div></div>' +
     '<div class="field"><label for="ntT">공지 내용 <small>비우고 저장하면 지워져요</small></label><textarea id="ntT" maxlength="1000">' + esc((R().notices || {})[am] || '') + '</textarea></div><button class="btn solid" type="submit">공지 저장</button></form>' +
     '<form id="evF" class="adform"><h3>합주 정보</h3><div class="field"><label for="evI">합주</label><div class="select"><select id="evI">' + evs.map((x) => '<option value="' + esc(x.id) + '"' + (x.id === e0.id ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') + '</select></div></div>' +
@@ -914,6 +972,143 @@ function adminForms() {
     '<div class="field"><label for="evT">시간</label><input id="evT" maxlength="30" value="' + esc(e0.time || '') + '"></div>' +
     '<div class="field"><label for="evP">장소</label><input id="evP" maxlength="40" value="' + esc(e0.place || '') + '"></div>' +
     '<div class="field"><label for="evS">상태</label><input id="evS" maxlength="30" value="' + esc(e0.status || '') + '"></div><button class="btn solid" type="submit">합주 정보 저장</button></form>';
+}
+
+/** 방장 책상: 자물쇠 걸기 · 바꾸기 · 떼기 (서버는 방장, 체험 모드는 이 기기) */
+function lockForm() {
+  const on = !!info().locked;
+  return '<form id="lkSetF" class="lockset" novalidate><h3>' + LOCK_ICON + '자물쇠</h3>' +
+    '<p class="hint ls-state">' + (on ? '<b>잠겨 있어요.</b> 비밀번호를 아는 멤버만 들어와요. 바꾸면 멤버 기기에 기억된 비밀번호도 풀려서 다시 물어봐요.' : '<b>열려 있어요.</b> 비밀번호를 걸면 선반의 판에 봉인 스티커가 붙고 숫자·사진이 가려져요.') + (LIVE ? '' : ' 체험 모드라 이 기기 선반에만 걸려요.') + '</p>' +
+    pwField('lkNew', on ? '새 비밀번호' : '방 비밀번호', { max: LOCK_MAX, ph: LOCK_MIN + '~' + LOCK_MAX + '자', ac: 'new-password' }) +
+    '<div class="btnrow ls-btns"><button class="btn solid" type="submit">' + (on ? '비밀번호 바꾸기' : '자물쇠 채우기') + '</button>' + (on ? '<button type="button" class="btn" data-act="lock-off">자물쇠 떼기</button>' : '') + '</div></form>';
+}
+
+async function setLock(pass) {
+  spin(true);
+  try {
+    await api.send('setLock', { key: st.adminKey, pass });
+    st.rooms = null; // 선반도 새로
+    if (!pass) toast('자물쇠를 뗐어요. 이제 누구나 들어올 수 있어요');
+    return true;
+  } catch (e) {
+    toast(errorText(e), 'error');
+    if (e.code === 'bad_key') adminOff();
+    return false;
+  } finally {
+    spin(false);
+  }
+}
+
+/* =================================================================== 잠긴 방 문 앞 */
+
+const WAIT_KEY = 'jamiro-lockwait'; // 너무 여러 번 틀린 방: { [방 id]: 다시 해 볼 수 있는 시각 }
+const waitUntil = () => { try { return (JSON.parse(sessionStorage.getItem(WAIT_KEY)) || {})[api.currentRoom] || 0; } catch (e) { return 0; } };
+function setWait(ms) {
+  let all = {};
+  try { all = JSON.parse(sessionStorage.getItem(WAIT_KEY)) || {}; } catch (e) { all = {}; }
+  if (ms) all[api.currentRoom] = Date.now() + ms; else delete all[api.currentRoom];
+  try { sessionStorage.setItem(WAIT_KEY, JSON.stringify(all)); } catch (e) { /* 무시 */ }
+}
+
+function showLocked(o = {}) {
+  closeSong(true);
+  closeSheet();
+  st.room = null; st.loaded = true; st.err = null; st.stale = false;
+  st.locked = { stale: !!o.stale, out: !!o.out, set: !!o.set };
+  if (o.wait && waitUntil() < Date.now()) setWait(10 * 60 * 1000);
+  if (LIVE) { try { localStorage.removeItem(cacheKey()); } catch (e) { /* 무시 */ } }
+  renderRoomAll();
+  renderNet();
+  window.scrollTo(0, 0);
+}
+
+let lockTick = 0;
+function lockView() {
+  const r = info(), L = st.locked || {};
+  const note = L.stale ? '방장이 비밀번호를 바꿨어요. 새 비밀번호를 방장에게 물어봐 주세요.'
+    : L.out ? '이 기기에서 잠갔어요. 다시 들어오려면 비밀번호를 적어 주세요.' : '';
+  $('#room').innerHTML = '<div class="wrap door">' +
+    '<div class="door-art" id="doorArt" aria-hidden="true"><span class="door-disc">' + disc(roomHex(r), r.name + ' · ' + catNo(r) + ' · ', 'door') + '</span>' +
+    '<span class="door-sleeve">' + roomCoverBase(r) + wrapHtml() + '</span>' + sealSticker() + '</div>' +
+    '<p class="kicker door-k">' + LOCK_ICON + '잠긴 방 <span class="num">' + esc(catNo(r)) + '</span></p>' +
+    '<h1 class="door-h" id="h-release" tabindex="-1">' + esc(r.name) + '</h1>' +
+    '<p class="door-lede"><span>비밀번호를 아는 멤버만 들어올 수 있어요</span><span class="door-sep"> · </span><span>방장에게 물어보세요</span></p>' +
+    (note ? '<p class="door-note" role="status">' + note + '</p>' : '') +
+    '<form id="doorF" class="door-f" novalidate>' + pwField('doorP', '비밀번호', { af: !reduceMotion(), desc: 'doorMsg', max: 64 }) +
+    '<p class="door-msg" id="doorMsg" role="alert"></p>' +
+    '<button class="btn solid wide" type="submit" id="doorGo">판 열기</button></form>' +
+    '<p class="door-foot">한 번 열면 이 기기가 기억해서 다음부턴 묻지 않아요.</p>' +
+    '<div class="btnrow door-alt"><a class="btn quiet" href="#shelf">다른 판 고르기</a></div>' +
+    (LIVE ? '' : '<p class="door-demo">체험 모드 · 비밀번호를 잊었다면 <button type="button" class="textbtn small" data-act="demo-unseal">이 기기에서 자물쇠 떼기</button></p>') +
+    '</div>' + signoff();
+  const f = $('#doorF');
+  f.addEventListener('submit', (e) => { e.preventDefault(); tryDoor(); });
+  doorWaitTick();
+  clearInterval(lockTick);
+  lockTick = setInterval(() => { if (!st.locked || !$('#doorF')) { clearInterval(lockTick); return; } doorWaitTick(); }, 15000);
+}
+
+/** 너무 여러 번 틀렸으면 몇 분 쉬게 */
+function doorWaitTick() {
+  const left = waitUntil() - Date.now(), inp = $('#doorP'), go = $('#doorGo'), msg = $('#doorMsg');
+  if (!inp) return;
+  const waiting = left > 0;
+  inp.disabled = waiting; go.disabled = waiting;
+  if (waiting) { msg.className = 'door-msg wait'; msg.textContent = '너무 여러 번 틀렸어요. ' + Math.max(1, Math.ceil(left / 60000)) + '분 뒤에 다시 해 볼 수 있어요'; }
+  else if (msg.classList.contains('wait')) { msg.className = 'door-msg'; msg.textContent = ''; setWait(0); }
+}
+
+let doorBusy = false;
+async function tryDoor() {
+  const inp = $('#doorP'), msg = $('#doorMsg'), go = $('#doorGo');
+  if (!inp || doorBusy) return;
+  const pass = inp.value.trim();
+  if (!pass) { msg.className = 'door-msg err'; msg.textContent = '비밀번호를 적어 주세요'; inp.focus(); return; }
+  doorBusy = true;
+  go.disabled = true; go.textContent = '확인하고 있어요…';
+  msg.className = 'door-msg'; msg.textContent = '';
+  const roomId = api.currentRoom;
+  spin(true);
+  try {
+    const room = await api.load({ pass });
+    if (api.currentRoom !== roomId) return;
+    setWait(0);
+    const art = $('#doorArt');
+    if (art && !reduceMotion()) { art.classList.add('opening'); await new Promise((r) => setTimeout(r, 520)); }
+    st.locked = null;
+    st.loaded = true;
+    setRoom(room);
+    renderNet();
+    window.scrollTo(0, 0);
+    toast('판을 열었어요. 이 기기가 기억해 둘게요');
+    const h = $('#h-release'); if (h) { h.setAttribute('tabindex', '-1'); h.focus({ preventScroll: true }); }
+  } catch (e) {
+    if (api.currentRoom !== roomId || !$('#doorF')) return;
+    go.textContent = '판 열기';
+    inp.value = '';
+    if (e.code === 'too_many') { setWait(10 * 60 * 1000); doorWaitTick(); return; }
+    msg.className = 'door-msg err';
+    if (e.code === 'locked' && e.wrong) {
+      msg.textContent = '비밀번호가 달라요.' + (e.left != null && e.left <= 5 ? ' 앞으로 ' + e.left + '번 더 해 볼 수 있어요' : ' 다시 확인해 주세요');
+      const art = $('#doorArt');
+      if (art && !reduceMotion()) { art.classList.remove('rattle'); void art.offsetWidth; art.classList.add('rattle'); }
+    } else {
+      msg.textContent = errorText(e);
+    }
+    // 연달아 누르지 않게 잠깐 쉬었다가
+    setTimeout(() => { if ($('#doorGo') && !(waitUntil() > Date.now())) { go.disabled = false; inp.focus(); } }, e.wrong ? 900 : 0);
+  } finally {
+    doorBusy = false;
+    spin(false);
+  }
+}
+
+function lockOut() {
+  api.forget();
+  if (st.adminKey) { st.adminKey = ''; api.adminKey = ''; st.adminSugg = null; try { sessionStorage.removeItem('jamiro-admin'); } catch (e) { /* 무시 */ } }
+  showLocked({ out: true });
+  window.scrollTo(0, 0);
+  toast('이 기기에서 잠갔어요');
 }
 
 function signoff() {
@@ -958,7 +1153,7 @@ function renderRoom() {
 
   Object.entries(keep).forEach(([id, v]) => {
     const x = document.getElementById(id);
-    if (!x || !box.contains(x) || ['ntM', 'ntT', 'evI', 'evD', 'evVF', 'evVT', 'evT', 'evP', 'evS'].includes(id)) return;
+    if (!x || !box.contains(x) || ['ntM', 'ntT', 'evI', 'evD', 'evVF', 'evVT', 'evT', 'evP', 'evS', 'lkNew'].includes(id)) return;
     if (x.type === 'checkbox') x.checked = v; else if (x.type !== 'search') x.value = v;
   });
   const row2 = $('#crateRow');
@@ -973,6 +1168,7 @@ function renderRoom() {
 function renderRoomAll() {
   if (st.view !== 'room') return;
   renderChrome();
+  if (st.locked) { lockView(); return; }
   if (!st.room) { if (st.loaded) errorView(); return; }
   renderRoom();
   if (st.song) renderSong();
@@ -980,6 +1176,22 @@ function renderRoomAll() {
 }
 
 function mountRoomForms() {
+  const lkF = $('#lkSetF');
+  if (lkF) lkF.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const inp = $('#lkNew'), pass = inp.value.trim();
+    if (pass.length < LOCK_MIN || pass.length > LOCK_MAX) { toast('방 비밀번호는 ' + LOCK_MIN + '~' + LOCK_MAX + '자로 정해 주세요', 'error'); inp.focus(); return; }
+    const was = !!info().locked;
+    const btn = lkF.querySelector('button[type=submit]');
+    btn.disabled = true;
+    const ok = await setLock(pass);
+    btn.disabled = false;
+    if (!ok) return;
+    inp.value = '';
+    const then = LIVE ? '멤버들에게 ' + (was ? '새 ' : '') + '비밀번호를 알려 주세요' : '체험 모드라 이 기기도 멤버처럼 다시 물어봐요';
+    toast((was ? '비밀번호를 바꿨어요. ' : '자물쇠를 채웠어요. ') + then);
+    refresh(); // 방장(서버)은 그대로, 체험 모드는 이 기기도 멤버처럼 다시 물어봐요
+  });
   const sgF = $('#sgF');
   if (sgF) sgF.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -1004,7 +1216,7 @@ function mountRoomForms() {
     msg.textContent = '확인하고 있어요…';
     try {
       const res = await api.send('adminCheck', { key });
-      st.adminKey = key;
+      st.adminKey = key; api.adminKey = key;
       try { sessionStorage.setItem('jamiro-admin', key); } catch (x) { /* 무시 */ }
       st.adminSugg = (res && res.suggestions) || null;
       renderRoom();
@@ -1034,7 +1246,7 @@ function mountRoomForms() {
 }
 
 function adminOff() {
-  st.adminKey = ''; st.adminSugg = null;
+  st.adminKey = ''; st.adminSugg = null; api.adminKey = '';
   try { sessionStorage.removeItem('jamiro-admin'); } catch (e) { /* 무시 */ }
   renderRoomAll();
 }
@@ -1596,7 +1808,7 @@ document.addEventListener('click', (e) => {
   const t = e.target.closest('[data-act]');
   if (!t || t.disabled) return;
   const a = t.dataset.act;
-  const roomOnly = !['retry', 'close', 'rooms-retry', 'add-room', 'nick', 'theme-cycle', 'go-shelf', 'toc', 'close-song'].includes(a);
+  const roomOnly = !['retry', 'close', 'rooms-retry', 'add-room', 'nick', 'theme-cycle', 'go-shelf', 'toc', 'close-song', 'pw-eye', 'demo-unseal'].includes(a);
   if (roomOnly && !st.room) return;
   const s = st.song ? songById(st.song) : null;
   switch (a) {
@@ -1680,6 +1892,22 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'admin-out': adminOff(); toast('관리자 모드에서 나왔어요'); break;
+    case 'pw-eye': {
+      const inp = document.getElementById(t.dataset.for);
+      if (!inp) break;
+      const show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      t.setAttribute('aria-pressed', String(show));
+      t.setAttribute('aria-label', show ? '비밀번호 숨기기' : '비밀번호 보기');
+      inp.focus({ preventScroll: true });
+      break;
+    }
+    case 'lock-out': lockOut(); break;
+    case 'lock-off': setLock('').then((ok) => { if (ok) refresh(); }); break;
+    case 'demo-unseal':
+      if (LIVE || !st.locked) break;
+      api.send('setLock', { pass: '' }).then(() => { st.locked = null; st.loaded = false; skeleton(); renderChrome(); refresh(); toast('체험 모드 · 이 기기에서 자물쇠를 뗐어요'); }).catch((err) => toast(errorText(err), 'error'));
+      break;
     case 'decor': openDecor(t.dataset.t === 'song' ? 'song' : 'room', t.dataset.id || ''); break;
     default: break;
   }

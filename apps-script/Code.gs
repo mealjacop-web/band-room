@@ -16,6 +16,19 @@
  *                  화면에는 cover:{ url:'https://drive.google.com/thumbnail?id=…&sz=w800', meta } 로 나간다
  *                  (방은 info.cover · rooms[].cover, 곡은 songs[].cover).
  *
+ *
+ * 자물쇠(방 비밀번호): 방장이 방마다 비밀번호(4~20자)를 걸 수 있다.
+ *   시트에는 소금 친 SHA-256 해시(lockHash)와 소금(lockSalt)만. 화면으로는 절대 나가지 않는다.
+ *   ?action=rooms 에서 잠긴 방은 { id, name, subtitle, color, colorHex, order, locked:true, next:null, cover:null } 만
+ *   (곡 수·확정·참석·다음 날짜·커버 사진 주소를 숨긴다. 사진은 링크만 알면 보이니까).
+ *   방 읽기는 POST { action:'room', room, voter, pass?|ticket?|key? } (text/plain 이라 preflight 없음, 비밀번호가 주소에 남지 않음).
+ *   예전 GET ?action=room&room=…&pass=… 도 받지만 화면은 POST 를 쓴다.
+ *   통과하면 응답에 ticket(비밀번호에서 나온 출입증)을 실어 보낸다. 화면은 그 기기에 ticket 만 기억하고
+ *   다음부터는 ticket 으로 읽고 쓴다. 방장이 비밀번호를 바꾸면 ticket 이 달라져서 다시 물어본다.
+ *   잠긴 방의 모든 쓰기도 pass / ticket / 방장 key 중 하나가 맞아야 한다. 아니면 { ok:false, error:'locked', wrong?, left?, info }.
+ *   틀린 비밀번호는 CacheService 로 방+기기마다 10분에 10번(방 전체 10분에 40번)까지 → error:'too_many'.
+ *   방장: { action:'setLock', key, room, pass } (pass 가 '' 이면 자물쇠 떼기), addRoom 에 pass 를 주면 잠긴 채로 만든다.
+ *
  * 관리자 비밀번호는 코드에 두지 않는다: 프로젝트 설정 → 스크립트 속성 → ADMIN_KEY
  * 처음 한 번 setup() 을 실행하면 탭과 머리글을 만든다. 예전 시트에 다시 실행하면 room 칸을 더하고 jamiro 로 채운다.
  * 합주 날짜는 events 탭의 date(YYYY-MM-DD), 번개 투표 달은 flash 줄의 voteFrom/voteTo(YYYY-MM).
@@ -33,9 +46,12 @@ var COVER_MAX_BYTES = 400 * 1024;              // 사진 한 장 최대 크기 (
 var BODY_MAX = 12000, BODY_MAX_COVER = 600000; // 요청 글 길이 (사진이 든 setCover 만 길게)
 var COVER_FILTERS = ['none', 'warm', 'faded', 'mono', 'sun'];
 var COVER_STICKERS = ['dot', 'bside', 'tape', 'live', 'star'];
+var LOCK_MIN = 4, LOCK_MAX = 20;               // 방 비밀번호 길이
+var LOCK_TRIES = 10, LOCK_TRIES_ROOM = 40, LOCK_WINDOW = 600; // 틀린 횟수: 기기마다 10번 · 방 전체 40번 / 10분
+var LOCK_FAIL = 'jamiro_lockfail_';            // + 방 id (+ '_' + 기기)
 
 var TABS = {
-  rooms:       ['id', 'name', 'subtitle', 'color', 'order', 'active', 'coverId', 'coverMeta'],
+  rooms:       ['id', 'name', 'subtitle', 'color', 'order', 'active', 'coverId', 'coverMeta', 'lockHash', 'lockSalt'],
   events:      ['id', 'kind', 'name', 'season', 'date', 'time', 'place', 'status', 'voteFrom', 'voteTo', 'room'],
   songs:       ['id', 'eventId', 'title', 'artist', 'link', 'need', 'by', 'voter', 'createdAt', 'room', 'coverId', 'coverMeta'],
   slots:       ['songId', 'part', 'name', 'transferable', 'voter', 'createdAt', 'room'],
@@ -64,8 +80,7 @@ function doGet(e) {
     var action = p.action || 'room';
     if (action === 'rooms') return out_({ ok: true, rooms: roomsList_() });
     if (action !== 'room') return out_({ ok: false, error: 'invalid', message: '알 수 없는 요청이에요' });
-    var info = requireRoom_(p.room);
-    return out_({ ok: true, room: sanitize_(store_(info.id), clean_(p.voter, 64)), info: info });
+    return out_(readRoom_(p));
   } catch (err) {
     return out_(errOut_(err));
   }
@@ -85,6 +100,11 @@ function doPost(e) {
 
   var voter = clean_(body.voter, 64);
 
+  // 방 읽기 (POST): 비밀번호가 주소에 남지 않게. 잠금 없이.
+  if (body.action === 'room') {
+    try { return out_(readRoom_(body)); } catch (err) { return out_(errOut_(err)); }
+  }
+
   // 읽기 전용 관리자 확인: 잠금 없이. 그 방의 건의만.
   if (body.action === 'adminCheck') {
     try {
@@ -103,7 +123,7 @@ function doPost(e) {
   if (!lock.tryLock(10000)) return out_({ ok: false, error: 'busy' });
   try {
     var cache = CacheService.getScriptCache();
-    if (body.action === 'addRoom' || body.action === 'setRoom') {
+    if (body.action === 'addRoom' || body.action === 'setRoom' || body.action === 'setLock') {
       var changed = roomAdmin_(body);
       SpreadsheetApp.flush();
       cache.remove(ROOMS_CACHE);
@@ -111,6 +131,7 @@ function doPost(e) {
       return out_({ ok: true, rooms: roomsList_(true), info: changed });
     }
     var info = requireRoom_(body.room);
+    gate_(body.room, body, voter);    // 잠긴 방: pass / ticket / 방장 key
     dispatch_(body, voter, info.id);
     SpreadsheetApp.flush();
     if (body.action === 'setCover') info = requireRoom_(info.id); // 방 커버가 바뀌었을 수 있다
@@ -136,19 +157,24 @@ function isActive_(v) { return !/^(false|n|no|0|x)$/i.test(String(v == null ? ''
 
 function roomInfo_(r) {
   var color = normColor_(r.color) || 'orange';
-  return { id: r.id, name: r.name || r.id, subtitle: r.subtitle || '', color: color, colorHex: COLORS[color], order: Number(r.order) || 0, active: isActive_(r.active), cover: coverOf_(r.coverId, r.coverMeta) };
+  return { id: r.id, name: r.name || r.id, subtitle: r.subtitle || '', color: color, colorHex: COLORS[color], order: Number(r.order) || 0, active: isActive_(r.active), cover: coverOf_(r.coverId, r.coverMeta), locked: !!String(r.lockHash || '').trim() };
 }
 
 /** rooms 탭 → 방 목록(꺼진 방 포함). 탭이 아직 없으면(setup 전) 기본 방 하나. */
 function roomsAll_() {
   var sh = ss_().getSheetByName('rooms');
   var rows = sh ? readTab_('rooms') : [{ id: DEFAULT_ROOM, name: '자미로콰이방', subtitle: '자미로콰이 커버 밴드방', color: 'orange', order: '1', active: 'TRUE' }];
-  return rows.filter(function (r) { return r.id; }).map(function (r) { var o = roomInfo_(r); o._row = r._row; return o; })
+  return rows.filter(function (r) { return r.id; }).map(function (r) { var o = roomInfo_(r); o._row = r._row; o._lockHash = String(r.lockHash || '').trim(); o._lockSalt = String(r.lockSalt || '').trim(); return o; })
     .sort(function (a, b) { return a.order - b.order || (a.name < b.name ? -1 : 1); });
 }
 
 function pub_(info) {
-  return { id: info.id, name: info.name, subtitle: info.subtitle, color: info.color, colorHex: info.colorHex, order: info.order, cover: info.cover || null };
+  return { id: info.id, name: info.name, subtitle: info.subtitle, color: info.color, colorHex: info.colorHex, order: info.order, cover: info.cover || null, locked: !!info.locked };
+}
+
+/** 잠긴 방 밖에서 보이는 것: 이름·소개·색·순서만 (커버 사진 주소·숫자 없이) */
+function sealed_(info) {
+  return { id: info.id, name: info.name, subtitle: info.subtitle, color: info.color, colorHex: info.colorHex, order: info.order, cover: null, locked: true };
 }
 
 /** 켜진 방만 통과. room 이 비면 기본 방. */
@@ -168,6 +194,7 @@ function roomsList_(fresh) {
   }
   var t = tabReader_();
   var list = roomsAll_().filter(function (r) { return r.active; }).map(function (r) {
+    if (r.locked) { var so = sealed_(r); so.next = null; return so; } // 잠긴 방: 숫자·날짜·사진 없이
     var s = buildStore_(r.id, t), o = pub_(r);
     var today = today_();
     var dated = s.events.filter(function (e) { return e.kind !== 'flash' && e.date && e.date >= today; })
@@ -188,6 +215,16 @@ function roomsList_(fresh) {
 function roomAdmin_(b) {
   requireAdmin_(b.key);
   var sh = tab_('rooms'), all = roomsAll_();
+  if (b.action === 'setLock') {
+    var lr = find_(readTab_('rooms'), function (x) { return x.id === clean_(b.room || b.id, 24); });
+    if (!lr) throw fail_('no_room', '없는 합주방이에요');
+    var lp = lockPass_(b.pass, true);
+    if (lp) { var lk = newLock_(lp); lr.lockHash = lk.hash; lr.lockSalt = lk.salt; }
+    else { lr.lockHash = ''; lr.lockSalt = ''; }
+    writeRow_(sh, lr._row, 'rooms', lr);
+    clearFails_(lr.id);
+    return pub_(roomInfo_(lr));
+  }
   if (b.action === 'addRoom') {
     var name = clean_(b.name, LIM.roomName);
     if (!name) throw fail_('invalid', '방 이름을 적어 주세요');
@@ -199,6 +236,8 @@ function roomAdmin_(b) {
     if (find_(all, function (r) { return r.id === id; })) throw fail_('invalid', '이미 있는 방 id 예요');
     var order = all.reduce(function (m, r) { return Math.max(m, r.order); }, 0) + 1;
     var row = { id: id, name: name, subtitle: clean_(b.subtitle, LIM.subtitle), color: color, order: String(order), active: 'TRUE' };
+    var ap = lockPass_(b.pass, true);
+    if (ap) { var nk = newLock_(ap); row.lockHash = nk.hash; row.lockSalt = nk.salt; }
     appendObj_(sh, 'rooms', row);
     seedRoom_(id, seedEvents_(''));
     return pub_(roomInfo_(row));
@@ -213,6 +252,82 @@ function roomAdmin_(b) {
   if (b.active != null) r.active = (b.active === true || bool_(b.active)) ? 'TRUE' : 'FALSE';
   writeRow_(sh, r._row, 'rooms', r);
   return pub_(roomInfo_(r));
+}
+
+/* ================================================================ 자물쇠 (방 비밀번호) */
+
+/** 비밀번호 칸 정리. optional 이면 빈 값 허용(''). 4~20자. */
+function lockPass_(v, optional) {
+  var p = String(v == null ? '' : v).replace(/[\u0000-\u001F\u007F]/g, '').trim();
+  if (!p) { if (optional) return ''; throw fail_('invalid', '비밀번호를 적어 주세요'); }
+  var n = p.length;
+  if (n < LOCK_MIN || n > LOCK_MAX) throw fail_('invalid', '방 비밀번호는 ' + LOCK_MIN + '~' + LOCK_MAX + '자로 정해 주세요');
+  return p;
+}
+
+function hex_(bytes) {
+  return bytes.map(function (b) { var h = (b & 255).toString(16); return h.length < 2 ? '0' + h : h; }).join('');
+}
+function sha256_(s) {
+  return hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s, Utilities.Charset.UTF_8));
+}
+function lockHashOf_(salt, pass) { return sha256_(salt + ':' + pass); }
+function newLock_(pass) {
+  var salt = Utilities.getUuid().replace(/-/g, '');
+  return { salt: salt, hash: lockHashOf_(salt, pass) };
+}
+/** 출입증: 해시에서 한 번 더 뽑은 값. 비밀번호를 바꾸면(소금이 새로 생기면) 달라진다. */
+function ticketOf_(r) { return sha256_('ticket:' + r._lockHash + ':' + r._lockSalt); }
+
+/** 길이가 같을 때 끝까지 비교 */
+function same_(a, b) {
+  a = String(a); b = String(b);
+  if (a.length !== b.length) return false;
+  var d = 0;
+  for (var i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+
+function failKeys_(room, voter) { return [LOCK_FAIL + room + '_' + (clean_(voter, 64) || 'anon'), LOCK_FAIL + room]; }
+function clearFails_(room) { try { CacheService.getScriptCache().remove(LOCK_FAIL + room); } catch (e) { /* 무시 */ } }
+
+/**
+ * 잠긴 방 문 앞. 열려 있으면 ''. 통과하면 출입증(ticket). 아니면 error 'locked' / 'too_many'.
+ * creds: { pass?, ticket?, key?, adminKey? }
+ */
+function gate_(roomId, creds, voter) {
+  var rid = clean_(roomId, 24) || DEFAULT_ROOM;
+  var r = find_(roomsAll_(), function (x) { return x.id === rid; });
+  if (!r || !r.active) throw fail_('no_room', '없는 합주방이에요');
+  if (!r.locked) return '';
+  var c = creds || {};
+  var ticket = ticketOf_(r);
+  if (c.ticket && same_(c.ticket, ticket)) return ticket;
+  if ((c.key && isAdmin_(c.key)) || (c.adminKey && isAdmin_(c.adminKey))) return ticket;
+  var pass = String(c.pass == null ? '' : c.pass).replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 64);
+  var door = sealed_(r);
+  if (!pass) throw fail_('locked', '잠긴 방이에요. 비밀번호를 아는 멤버만 들어올 수 있어요', { info: door, stale: !!c.ticket });
+  if (isAdmin_(pass)) return ticket; // 방장은 방장 비밀번호로도 들어온다
+
+  var cache = CacheService.getScriptCache(), keys = failKeys_(rid, voter);
+  var mine = Number(cache.get(keys[0])) || 0, all = Number(cache.get(keys[1])) || 0;
+  if (mine >= LOCK_TRIES || all >= LOCK_TRIES_ROOM) throw fail_('too_many', '너무 여러 번 틀렸어요. 10분쯤 뒤에 다시 해 주세요', { info: door });
+  if (same_(lockHashOf_(r._lockSalt, pass), r._lockHash)) { cache.remove(keys[0]); return ticket; }
+  mine++; all++;
+  try { cache.put(keys[0], String(mine), LOCK_WINDOW); cache.put(keys[1], String(all), LOCK_WINDOW); } catch (e) { /* 무시 */ }
+  Utilities.sleep(400);
+  if (mine >= LOCK_TRIES) throw fail_('too_many', '너무 여러 번 틀렸어요. 10분쯤 뒤에 다시 해 주세요', { info: door });
+  throw fail_('locked', '비밀번호가 달라요', { info: door, wrong: true, left: LOCK_TRIES - mine });
+}
+
+/** 방 읽기 (GET 또는 POST). 잠긴 방이면 문 앞에서 확인하고, 통과하면 ticket 을 같이 준다. */
+function readRoom_(p) {
+  var info = requireRoom_(p.room);
+  var voter = clean_(p.voter, 64);
+  var ticket = gate_(info.id, p, voter);
+  var res = { ok: true, room: sanitize_(store_(info.id), voter), info: info };
+  if (ticket) res.ticket = ticket;
+  return res;
 }
 
 /** 방에 합주 줄·목표 곡 수가 없으면 채운다 (있으면 건드리지 않음) */
@@ -624,9 +739,13 @@ function safe_(v) {
 function out_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
-function fail_(code, message) { return { code: code, message: message || code }; }
+function fail_(code, message, extra) { return { code: code, message: message || code, extra: extra || null }; }
 function errOut_(err) {
-  if (err && err.code) return { ok: false, error: err.code, message: err.message };
+  if (err && err.code) {
+    var o = { ok: false, error: err.code, message: err.message };
+    if (err.extra) for (var k in err.extra) o[k] = err.extra[k];
+    return o;
+  }
   console.error(err);
   return { ok: false, error: 'server', message: '서버에서 문제가 생겼어요' };
 }
