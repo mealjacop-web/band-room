@@ -1,4 +1,4 @@
-import { createApi, errorText, PARTS, PART_NAME, ytSearch } from './api.js';
+import { createApi, errorText, PARTS, PART_NAME, ROOM_COLORS, ytSearch } from './api.js';
 
 /* =================================================================== 준비 */
 
@@ -38,7 +38,11 @@ const st = {
   adOpen: false,
   adminKey: (() => { try { return sessionStorage.getItem('jamiro-admin') || ''; } catch (e) { return ''; } })(),
   adminSugg: null,
+  rooms: null,     // 합주방 목록 (방 고르기 화면)
+  roomsErr: null,
 };
+/* 방을 아직 안 골랐으면 방 고르기 화면 */
+const picking = () => !api.currentRoom;
 const saveUi = () => { prefs.ui = { ev: st.ui.ev, filter: st.ui.filter, open: st.ui.open }; savePrefs(); };
 
 /* =================================================================== 날짜·말 */
@@ -188,6 +192,7 @@ function copyText(text, what) {
 
 async function act(action, payload, optimistic, opts = {}) {
   if (!st.room) return false;
+  const roomId = api.currentRoom;
   const snap = st.room;
   const next = clone(st.room);
   try { optimistic && optimistic(next); } catch (e) { /* 낙관 반영 실패는 무시 */ }
@@ -198,10 +203,13 @@ async function act(action, payload, optimistic, opts = {}) {
     const body = { ...payload };
     if (opts.admin && st.adminKey) body.adminKey = st.adminKey;
     const res = await api.send(action, body);
+    if (api.currentRoom !== roomId) { setTimeout(() => refresh(), 0); return true; } // 그새 방을 바꿨다
     if (res && res.room) setRoom(res.room, true);
     if (opts.ok) opts.ok(res);
     return true;
   } catch (e) {
+    if (api.currentRoom !== roomId) { setTimeout(() => refresh(), 0); return false; }
+    if (e.code === 'no_room') { leaveRoom(); toast(errorText(e), 'error'); return false; }
     st.room = snap;
     renderAll();
     toast(errorText(e), 'error');
@@ -216,30 +224,36 @@ async function act(action, payload, optimistic, opts = {}) {
 /* =================================================================== 불러오기 */
 
 const CACHE_KEY = 'jamiro-room-cache';
+const cacheKey = () => CACHE_KEY + ':' + api.currentRoom;
 const stableKey = (room) => JSON.stringify({ ...room, updatedAt: 0 });
 
 function setRoom(room, fromWrite) {
   const changed = !st.room || stableKey(room) !== stableKey(st.room);
   st.room = room;
   st.loaded = true;
-  if (LIVE) { try { localStorage.setItem(CACHE_KEY, JSON.stringify(room)); } catch (e) { /* 무시 */ } }
+  if (LIVE) { try { localStorage.setItem(cacheKey(), JSON.stringify(room)); } catch (e) { /* 무시 */ } }
   if (changed || !fromWrite) renderAll();
 }
 
 let loading = false;
 async function refresh(manual) {
+  if (picking()) { if (manual) loadRooms(); return; }
   if (loading || st.inflight > 0) return;
   loading = true;
+  const roomId = api.currentRoom;
   try {
     const room = await api.load();
+    if (api.currentRoom !== roomId) { setTimeout(() => refresh(), 0); return; } // 그새 방을 바꿨다
     st.err = null; st.stale = false;
     setRoom(room);
     renderNet();
     if (manual) toast('최신 상태로 불러왔어요');
   } catch (e) {
+    if (api.currentRoom !== roomId) { setTimeout(() => refresh(), 0); return; }
+    if (e.code === 'no_room') { leaveRoom(); toast(errorText(e), 'error'); return; }
     st.err = e;
     if (!st.room && LIVE) {
-      try { const c = JSON.parse(localStorage.getItem(CACHE_KEY)); if (c && c.songs) { st.room = c; st.stale = true; } } catch (x) { /* 무시 */ }
+      try { const c = JSON.parse(localStorage.getItem(cacheKey())); if (c && c.songs) { st.room = c; st.stale = true; } } catch (x) { /* 무시 */ }
     } else if (st.room) st.stale = true;
     st.loaded = true;
     renderAll();
@@ -257,6 +271,85 @@ function renderHead() {
   b.setAttribute('aria-label', prefs.nick ? '닉네임 ' + prefs.nick + ', 바꾸기' : '닉네임 정하기');
   const ml = $('#modeline');
   if (!LIVE) { ml.hidden = false; ml.textContent = '체험 모드 · 입력은 이 기기에만 저장돼요'; }
+  const rl = $('#roomline');
+  rl.hidden = picking();
+  if (!picking()) {
+    const info = api.info;
+    rl.innerHTML = (info ? '<span class="rdot" style="background:' + esc(info.colorHex || ROOM_COLORS[info.color] || '') + '"></span><span>' + esc(info.name) + '</span>' : '') +
+      '<button type="button" class="textbtn" data-act="rooms">방 바꾸기</button>';
+  }
+}
+
+/* =================================================================== 합주방 고르기 (임시 화면 — 새 디자인 전까지) */
+
+async function loadRooms() {
+  st.roomsErr = null;
+  try {
+    st.rooms = await api.listRooms();
+  } catch (e) {
+    st.roomsErr = e;
+  }
+  if (picking()) renderAll();
+}
+
+function renderRooms() {
+  const v = $('#v-rooms');
+  let h = '<div class="pagehead"><h2 id="h-rooms">합주방 고르기</h2></div>';
+  if (st.roomsErr) {
+    h += '<div class="empty err"><p>' + esc(errorText(st.roomsErr)) + '</p><button class="btn solid" type="button" data-act="rooms-retry">다시 불러오기</button></div>';
+  } else if (!st.rooms) {
+    h += '<p class="sub">불러오는 중…</p>';
+  } else if (!st.rooms.length) {
+    h += '<p class="sub">아직 열린 합주방이 없어요.</p>';
+  } else {
+    h += '<ul class="roomlist">' + st.rooms.map((r) => {
+      const bits = [];
+      if (r.next) bits.push(r.next.date ? '다음 합주 ' + mdK(r.next.date) : '날짜를 정하는 중');
+      bits.push('곡 ' + (r.songs || 0), '확정 ' + (r.confirmed || 0));
+      if (r.next && r.next.date) bits.push('갈게요 ' + (r.going || 0));
+      return '<li><button type="button" class="btn" data-act="pick-room" data-room="' + esc(r.id) + '"><span class="rdot" style="background:' + esc(r.colorHex || ROOM_COLORS[r.color] || '') + '"></span><span>' + esc(r.name) +
+        (r.subtitle ? ' <small>' + esc(r.subtitle) + '</small>' : '') + '<small>' + esc(bits.join(' · ')) + '</small></span></button></li>';
+    }).join('') + '</ul>';
+  }
+  h += '<details id="roomAddD"><summary>합주방 추가 (방장)</summary><form id="roomAddF" class="adform" novalidate>' +
+    '<div class="field"><label for="raN">방 이름</label><input id="raN" maxlength="20" required></div>' +
+    '<div class="field"><label for="raS">한 줄 소개</label><input id="raS" maxlength="30" placeholder="합주예약 시스템"></div>' +
+    '<div class="field"><label for="raC">색</label><div class="select"><select id="raC">' + Object.keys(ROOM_COLORS).map((c) => '<option value="' + c + '">' + c + '</option>').join('') + '</select></div></div>' +
+    (LIVE ? '<div class="field"><label for="raK">방장 비밀번호</label><input id="raK" type="password" autocomplete="current-password"></div>' : '<p class="adnote">체험 모드에서는 이 기기에만 방이 생겨요.</p>') +
+    '<button class="btn solid" type="submit">방 만들기</button></form></details>';
+  v.innerHTML = h;
+  $('#roomAddF').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = $('#raN').value.trim();
+    if (!name) { toast('방 이름을 적어 주세요', 'error'); return; }
+    try {
+      const res = await api.send('addRoom', { key: LIVE ? $('#raK').value : '', name, subtitle: $('#raS').value.trim(), color: $('#raC').value });
+      st.rooms = res.rooms || st.rooms;
+      renderAll();
+      toast(josa(name, '을/를') + ' 만들었어요');
+    } catch (err) {
+      toast(errorText(err), 'error');
+    }
+  });
+}
+
+function enterRoom(id) {
+  api.currentRoom = id;
+  st.room = null; st.loaded = false; st.err = null; st.stale = false;
+  st.adminSugg = null; st.ui.ev = ''; st.ui.open = ''; st.ui.calMonth = {}; st.ui.sel = {};
+  location.hash = '#now';
+  renderHead(); route(); skeleton();
+  window.scrollTo(0, 0);
+  refresh();
+}
+
+function leaveRoom() {
+  closeSheet();
+  api.currentRoom = '';
+  st.room = null; st.loaded = false; st.err = null; st.stale = false; st.rooms = null;
+  renderAll();
+  window.scrollTo(0, 0);
+  loadRooms();
 }
 function renderNet() {
   const n = $('#netbar');
@@ -797,7 +890,7 @@ function applyTheme(t) {
 function suggestionsView() {
   if (st.adminSugg) return st.adminSugg.map((s) => ({ ...s, priv: s.private }));
   const pub = (R().suggestions || []).map((s) => ({ ...s, priv: false }));
-  const mine = (prefs.mySugg || []).map((s) => ({ ...s, priv: true }));
+  const mine = (prefs.mySugg || []).filter((s) => (s.room || 'jamiro') === api.currentRoom).map((s) => ({ ...s, priv: true }));
   return [...pub, ...mine].sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, 30);
 }
 
@@ -846,7 +939,7 @@ function renderTail() {
     if (!text) { toast('내용을 적어 주세요', 'error'); return; }
     const at = new Date().toISOString();
     st.lastSugg = at; st.suggOpen = true;
-    if (priv) { prefs.mySugg = [{ name: name || '익명', text, at }, ...(prefs.mySugg || [])].slice(0, 20); savePrefs(); }
+    if (priv) { prefs.mySugg = [{ name: name || '익명', text, at, room: api.currentRoom }, ...(prefs.mySugg || [])].slice(0, 20); savePrefs(); }
     act('suggest', { name, text, private: priv }, (r) => { if (!priv) r.suggestions.unshift({ name: name || '익명', text, at }); }, {
       ok: (res) => {
         // 서버에 저장된 시각으로 강조 표시를 맞춘다
@@ -936,6 +1029,7 @@ function focusKey(el) {
 function renderAll() {
   renderHead();
   renderNet();
+  if (picking()) { renderRooms(); route(); return; }
   if (!st.room) { if (st.loaded) errorView(); route(); return; }
   const ae = document.activeElement;
   const fk = ae && ae !== document.body && !$('#sheet').contains(ae) ? focusKey(ae) : null;
@@ -955,6 +1049,11 @@ function renderAll() {
 function route() {
   let v = (location.hash || '#now').slice(1);
   if (!VIEWS.includes(v)) v = 'now';
+  const pick = picking();
+  $('.tabs').hidden = pick;
+  $('#tail').hidden = pick;
+  $('#v-rooms').classList.toggle('on', pick);
+  if (pick) { VIEWS.forEach((x) => $('#v-' + x).classList.remove('on')); document.body.dataset.view = 'rooms'; return; }
   VIEWS.forEach((x) => $('#v-' + x).classList.toggle('on', x === v));
   $$('.tabs a').forEach((a) => { if (a.dataset.t === v) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   document.body.dataset.view = v;
@@ -966,8 +1065,11 @@ document.addEventListener('click', (e) => {
   const t = e.target.closest('[data-act]');
   if (!t || t.disabled) return;
   const a = t.dataset.act;
-  if (!st.room && !['retry', 'close'].includes(a)) return;
+  if (!st.room && !['retry', 'close', 'rooms', 'pick-room', 'rooms-retry'].includes(a)) return;
   switch (a) {
+    case 'rooms': leaveRoom(); break;
+    case 'pick-room': enterRoom(t.dataset.room); break;
+    case 'rooms-retry': st.rooms = null; renderAll(); loadRooms(); break;
     case 'close': closeSheet(); break;
     case 'retry': refresh(true); break;
     case 'nick': askNick(); break;
@@ -1066,5 +1168,4 @@ setInterval(() => { if (document.visibilityState === 'visible' && !sheetOpen()) 
 applyTheme(getTheme());
 renderHead();
 route();
-skeleton();
-refresh();
+if (picking()) { renderAll(); loadRooms(); } else { skeleton(); refresh(); }

@@ -1,39 +1,61 @@
 /**
  * 자미로콰이방 합주예약 시스템 — 구글 시트 서버 (Google Apps Script 웹 앱)
  *
- * 읽기  GET  ?action=room&voter=…            → { ok:true, room }
- * 쓰기  POST body(JSON 문자열) { action, … }  → { ok:true, room } 또는 { ok:false, error, message }
+ * 합주방이 여러 개예요. rooms 탭에 방 한 줄씩, 나머지 탭은 줄마다 room 칸(방 id)으로 나뉘어요.
+ *
+ * 읽기  GET  ?action=rooms                        → { ok:true, rooms:[{ id, name, subtitle, color, colorHex, order,
+ *                                                        next:{id,name,date}|null, songs, confirmed, going }] }
+ *       GET  ?action=room&room=<id>&voter=…       → { ok:true, room, info:{ id, name, subtitle, color, colorHex, order } }
+ * 쓰기  POST body(JSON 문자열) { action, room, … } → { ok:true, room, info } 또는 { ok:false, error, message }
+ *       방 관리(방장): { action:'addRoom', key, name, subtitle, color, id? }
+ *                      { action:'setRoom', key, id, name?, subtitle?, color?, order?, active? } → { ok:true, rooms, info }
+ *       room 을 빼면 기본 방(jamiro)으로 본다(예전 화면 호환). 없는 방·꺼진 방은 error:'no_room'.
  *
  * 관리자 비밀번호는 코드에 두지 않는다: 프로젝트 설정 → 스크립트 속성 → ADMIN_KEY
- * 처음 한 번 setup() 을 실행하면 탭과 머리글을 만든다. 새 방이라 데이터는 비어서 시작한다.
+ * 처음 한 번 setup() 을 실행하면 탭과 머리글을 만든다. 예전 시트에 다시 실행하면 room 칸을 더하고 jamiro 로 채운다.
  * 합주 날짜는 events 탭의 date(YYYY-MM-DD), 번개 투표 달은 flash 줄의 voteFrom/voteTo(YYYY-MM).
  */
 
 var TZ = 'Asia/Seoul';
 var PARTS = ['V', 'G1', 'G2', 'B', 'D', 'K'];
-var LIM = { name: 12, title: 80, artist: 60, link: 300, text: 1000, place: 40, time: 30, status: 30 };
-var CACHE_KEY = 'jamiro_room_v1';
+var LIM = { name: 12, title: 80, artist: 60, link: 300, text: 1000, place: 40, time: 30, status: 30, roomName: 20, subtitle: 30 };
+var CACHE_KEY = 'jamiro_room_v2_';   // + 방 id
+var ROOMS_CACHE = 'jamiro_rooms_v2';
+var DEFAULT_ROOM = 'jamiro';
+var COLORS = { orange: '#E4512B', mustard: '#D9A43A', mint: '#74BFA6', lavender: '#8E7CC3' };
 
 var TABS = {
-  events:      ['id', 'kind', 'name', 'season', 'date', 'time', 'place', 'status', 'voteFrom', 'voteTo'],
-  songs:       ['id', 'eventId', 'title', 'artist', 'link', 'need', 'by', 'voter', 'createdAt'],
-  slots:       ['songId', 'part', 'name', 'transferable', 'voter', 'createdAt'],
-  attendance:  ['date', 'name', 'status', 'voter', 'updatedAt'],
-  votes:       ['date', 'name', 'voter', 'createdAt'],
-  notices:     ['month', 'text', 'updatedAt'],
-  suggestions: ['createdAt', 'name', 'text', 'private'],
-  archive:     ['gigId', 'date', 'title', 'meta', 'count', 'partial', 'no', 'songTitle', 'artist', 'lineup'],
-  ranking:     ['name', 'count'],
-  settings:    ['key', 'value']
+  rooms:       ['id', 'name', 'subtitle', 'color', 'order', 'active'],
+  events:      ['id', 'kind', 'name', 'season', 'date', 'time', 'place', 'status', 'voteFrom', 'voteTo', 'room'],
+  songs:       ['id', 'eventId', 'title', 'artist', 'link', 'need', 'by', 'voter', 'createdAt', 'room'],
+  slots:       ['songId', 'part', 'name', 'transferable', 'voter', 'createdAt', 'room'],
+  attendance:  ['date', 'name', 'status', 'voter', 'updatedAt', 'room'],
+  votes:       ['date', 'name', 'voter', 'createdAt', 'room'],
+  notices:     ['month', 'text', 'updatedAt', 'room'],
+  suggestions: ['createdAt', 'name', 'text', 'private', 'room'],
+  archive:     ['gigId', 'date', 'title', 'meta', 'count', 'partial', 'no', 'songTitle', 'artist', 'lineup', 'room'],
+  ranking:     ['name', 'count', 'room'],
+  settings:    ['key', 'value', 'room']
 };
+
+/* 새 방이 처음 갖는 합주 두 줄 (기본 방 jamiro 는 setup 에서 날짜까지 넣는다) */
+function seedEvents_(date) {
+  return [
+    { id: 'r1', kind: 'regular', name: '다음 합주', season: '', date: date || '', time: '', place: '', status: '곡 모으는 중', voteFrom: '', voteTo: '' },
+    { id: 'flash', kind: 'flash', name: '번개 합주', season: '미니 합주', date: '', time: '', place: '장소 조율 중', status: '희망일 투표 준비 중', voteFrom: '', voteTo: '' }
+  ];
+}
 
 /* ================================================================ 입구 */
 
 function doGet(e) {
   try {
     var p = (e && e.parameter) || {};
-    if ((p.action || 'room') !== 'room') return out_({ ok: false, error: 'invalid', message: '알 수 없는 요청이에요' });
-    return out_({ ok: true, room: sanitize_(store_(), clean_(p.voter, 64)) });
+    var action = p.action || 'room';
+    if (action === 'rooms') return out_({ ok: true, rooms: roomsList_() });
+    if (action !== 'room') return out_({ ok: false, error: 'invalid', message: '알 수 없는 요청이에요' });
+    var info = requireRoom_(p.room);
+    return out_({ ok: true, room: sanitize_(store_(info.id), clean_(p.voter, 64)), info: info });
   } catch (err) {
     return out_(errOut_(err));
   }
@@ -52,11 +74,12 @@ function doPost(e) {
 
   var voter = clean_(body.voter, 64);
 
-  // 읽기 전용 관리자 확인: 잠금 없이
+  // 읽기 전용 관리자 확인: 잠금 없이. 그 방의 건의만.
   if (body.action === 'adminCheck') {
     try {
+      var ci = requireRoom_(body.room);
       requireAdmin_(body.key);
-      var all = readTab_('suggestions').map(function (r) {
+      var all = rows_('suggestions', ci.id).map(function (r) {
         return { name: r.name, text: r.text, private: bool_(r['private']), at: r.createdAt };
       }).reverse();
       return out_({ ok: true, suggestions: all });
@@ -68,10 +91,20 @@ function doPost(e) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(10000)) return out_({ ok: false, error: 'busy' });
   try {
-    dispatch_(body, voter);
+    var cache = CacheService.getScriptCache();
+    if (body.action === 'addRoom' || body.action === 'setRoom') {
+      var changed = roomAdmin_(body);
+      SpreadsheetApp.flush();
+      cache.remove(ROOMS_CACHE);
+      cache.remove(CACHE_KEY + changed.id);
+      return out_({ ok: true, rooms: roomsList_(true), info: changed });
+    }
+    var info = requireRoom_(body.room);
+    dispatch_(body, voter, info.id);
     SpreadsheetApp.flush();
-    CacheService.getScriptCache().remove(CACHE_KEY);
-    return out_({ ok: true, room: sanitize_(store_(true), voter) });
+    cache.remove(CACHE_KEY + info.id);
+    cache.remove(ROOMS_CACHE);
+    return out_({ ok: true, room: sanitize_(store_(info.id, true), voter), info: info });
   } catch (err) {
     return out_(errOut_(err));
   } finally {
@@ -79,9 +112,115 @@ function doPost(e) {
   }
 }
 
-/* ================================================================ 쓰기 */
+/* ================================================================ 합주방 */
 
-function dispatch_(b, voter) {
+function normColor_(v) {
+  var s = String(v == null ? '' : v).trim().toLowerCase();
+  if (COLORS[s]) return s;
+  for (var k in COLORS) if (COLORS[k].toLowerCase() === s) return k;
+  return '';
+}
+function isActive_(v) { return !/^(false|n|no|0|x)$/i.test(String(v == null ? '' : v).trim()); } // 비우면 켜짐
+
+function roomInfo_(r) {
+  var color = normColor_(r.color) || 'orange';
+  return { id: r.id, name: r.name || r.id, subtitle: r.subtitle || '', color: color, colorHex: COLORS[color], order: Number(r.order) || 0, active: isActive_(r.active) };
+}
+
+/** rooms 탭 → 방 목록(꺼진 방 포함). 탭이 아직 없으면(setup 전) 기본 방 하나. */
+function roomsAll_() {
+  var sh = ss_().getSheetByName('rooms');
+  var rows = sh ? readTab_('rooms') : [{ id: DEFAULT_ROOM, name: '자미로콰이방', subtitle: '합주예약 시스템', color: 'orange', order: '1', active: 'TRUE' }];
+  return rows.filter(function (r) { return r.id; }).map(function (r) { var o = roomInfo_(r); o._row = r._row; return o; })
+    .sort(function (a, b) { return a.order - b.order || (a.name < b.name ? -1 : 1); });
+}
+
+function pub_(info) {
+  return { id: info.id, name: info.name, subtitle: info.subtitle, color: info.color, colorHex: info.colorHex, order: info.order };
+}
+
+/** 켜진 방만 통과. room 이 비면 기본 방. */
+function requireRoom_(id, allowInactive) {
+  var rid = clean_(id, 24) || DEFAULT_ROOM;
+  var r = find_(roomsAll_(), function (x) { return x.id === rid; });
+  if (!r || (!r.active && !allowInactive)) throw fail_('no_room', '없는 합주방이에요');
+  return pub_(r);
+}
+
+/** 켜진 방 목록 + 이번 합주 기준 가벼운 숫자 */
+function roomsList_(fresh) {
+  var cache = CacheService.getScriptCache();
+  if (!fresh) {
+    var hit = cache.get(ROOMS_CACHE);
+    if (hit) { try { return JSON.parse(hit); } catch (e) { /* 다시 읽기 */ } }
+  }
+  var t = tabReader_();
+  var list = roomsAll_().filter(function (r) { return r.active; }).map(function (r) {
+    var s = buildStore_(r.id, t), o = pub_(r);
+    var today = today_();
+    var dated = s.events.filter(function (e) { return e.kind !== 'flash' && e.date && e.date >= today; })
+      .sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+    var cur = dated[0] || find_(s.events, function (e) { return e.kind !== 'flash' && !e.date; });
+    var songs = cur ? s.songs.filter(function (x) { return x.eventId === cur.id; }) : [];
+    o.next = cur ? { id: cur.id, name: cur.name, date: cur.date || '' } : null;
+    o.songs = songs.length;
+    o.confirmed = songs.filter(function (x) { return x.need.length && x.need.every(function (p) { return x.slots[p]; }); }).length;
+    o.going = cur && cur.date ? s.attendance.filter(function (a) { return a.date === cur.date && a.status === 'go'; }).length : 0;
+    return o;
+  });
+  try { cache.put(ROOMS_CACHE, JSON.stringify(list), 30); } catch (e) { /* 무시 */ }
+  return list;
+}
+
+/** addRoom / setRoom (방장). 바뀐 방 정보를 돌려준다. */
+function roomAdmin_(b) {
+  requireAdmin_(b.key);
+  var sh = tab_('rooms'), all = roomsAll_();
+  if (b.action === 'addRoom') {
+    var name = clean_(b.name, LIM.roomName);
+    if (!name) throw fail_('invalid', '방 이름을 적어 주세요');
+    var color = b.color ? normColor_(b.color) : 'orange';
+    if (!color) throw fail_('invalid', '색은 orange, mustard, mint, lavender 중에서 골라 주세요');
+    var id = clean_(b.id, 24).toLowerCase();
+    if (id && !/^[a-z0-9][a-z0-9-]{1,23}$/.test(id)) throw fail_('invalid', '방 id 는 영문 소문자·숫자·- 로 2~24자예요');
+    if (!id) id = 'room-' + Utilities.getUuid().replace(/-/g, '').slice(0, 6);
+    if (find_(all, function (r) { return r.id === id; })) throw fail_('invalid', '이미 있는 방 id 예요');
+    var order = all.reduce(function (m, r) { return Math.max(m, r.order); }, 0) + 1;
+    var row = { id: id, name: name, subtitle: clean_(b.subtitle, LIM.subtitle), color: color, order: String(order), active: 'TRUE' };
+    appendObj_(sh, 'rooms', row);
+    seedRoom_(id, seedEvents_(''));
+    return pub_(roomInfo_(row));
+  }
+  // setRoom
+  var r = find_(readTab_('rooms'), function (x) { return x.id === clean_(b.id, 24); });
+  if (!r) throw fail_('no_room', '없는 합주방이에요');
+  if (b.name != null) { var nn = clean_(b.name, LIM.roomName); if (!nn) throw fail_('invalid', '방 이름을 적어 주세요'); r.name = nn; }
+  if (b.subtitle != null) r.subtitle = clean_(b.subtitle, LIM.subtitle);
+  if (b.color != null) { var c = normColor_(b.color); if (!c) throw fail_('invalid', '색은 orange, mustard, mint, lavender 중에서 골라 주세요'); r.color = c; }
+  if (b.order != null) { var on = Number(b.order); if (!isFinite(on)) throw fail_('invalid'); r.order = String(on); }
+  if (b.active != null) r.active = (b.active === true || bool_(b.active)) ? 'TRUE' : 'FALSE';
+  writeRow_(sh, r._row, 'rooms', r);
+  return pub_(roomInfo_(r));
+}
+
+/** 방에 합주 줄·목표 곡 수가 없으면 채운다 (있으면 건드리지 않음) */
+function seedRoom_(id, events) {
+  var added = [];
+  if (!rows_('events', id).length) {
+    var esh = tab_('events');
+    events.forEach(function (e) { e.room = id; appendObj_(esh, 'events', e); });
+    added.push('events');
+  }
+  if (!find_(rows_('settings', id), function (r) { return r.key === 'goal'; })) {
+    appendObj_(tab_('settings'), 'settings', { key: 'goal', value: '6', room: id });
+    added.push('settings');
+  }
+  return added;
+}
+
+/* ================================================================ 쓰기 (한 방 안에서) */
+
+function dispatch_(b, voter, room) {
   var admin = b.adminKey ? isAdmin_(b.adminKey) : false;
   var name = clean_(b.name, LIM.name);
 
@@ -90,7 +229,7 @@ function dispatch_(b, voter) {
       var date = clean_(b.date, 10), status = clean_(b.status, 8);
       if (!isDate_(date) || date < today_()) throw fail_('invalid', '지난 날짜에는 응답할 수 없어요');
       if (['go', 'no', 'maybe', ''].indexOf(status) < 0 || !voter) throw fail_('invalid');
-      var sh = tab_('attendance'), rows = readTab_('attendance');
+      var sh = tab_('attendance'), rows = rows_('attendance', room);
       var mine = find_(rows, function (r) { return r.date === date && r.voter === voter; });
       if (!status) { if (mine) sh.deleteRow(mine._row); return; }
       if (!name) throw fail_('invalid', '닉네임이 필요해요');
@@ -101,8 +240,9 @@ function dispatch_(b, voter) {
         if (mine) { sh.deleteRow(Math.max(same._row, mine._row)); sh.deleteRow(Math.min(same._row, mine._row)); mine = null; }
         else { sh.deleteRow(same._row); }
       }
-      if (mine) writeRow_(sh, mine._row, 'attendance', { date: date, name: name, status: status, voter: voter, updatedAt: now_() });
-      else appendObj_(sh, 'attendance', { date: date, name: name, status: status, voter: voter, updatedAt: now_() });
+      var arow = { date: date, name: name, status: status, voter: voter, updatedAt: now_(), room: room };
+      if (mine) writeRow_(sh, mine._row, 'attendance', arow);
+      else appendObj_(sh, 'attendance', arow);
       return;
     }
 
@@ -110,33 +250,33 @@ function dispatch_(b, voter) {
       var vdate = clean_(b.date, 10);
       if (!isDate_(vdate) || vdate < today_() || new Date(vdate + 'T00:00:00Z').getUTCDay() !== 6) throw fail_('invalid', '앞으로 올 토요일만 고를 수 있어요');
       if (!voter) throw fail_('invalid');
-      var vsh = tab_('votes'), vrows = readTab_('votes');
+      var vsh = tab_('votes'), vrows = rows_('votes', room);
       var vm = find_(vrows, function (r) { return r.date === vdate && r.voter === voter; });
       if (!b.selected) { if (vm) vsh.deleteRow(vm._row); return; }
       if (!name) throw fail_('invalid', '닉네임이 필요해요');
       if (find_(vrows, function (r) { return r.date === vdate && r.name === name && r.voter !== voter; })) throw fail_('name_taken');
-      if (vm) writeRow_(vsh, vm._row, 'votes', { date: vdate, name: name, voter: voter, createdAt: vm.createdAt });
-      else appendObj_(vsh, 'votes', { date: vdate, name: name, voter: voter, createdAt: now_() });
+      if (vm) writeRow_(vsh, vm._row, 'votes', { date: vdate, name: name, voter: voter, createdAt: vm.createdAt, room: room });
+      else appendObj_(vsh, 'votes', { date: vdate, name: name, voter: voter, createdAt: now_(), room: room });
       return;
     }
 
     case 'apply': {
-      var song = find_(readTab_('songs'), function (r) { return r.id === String(b.songId || ''); });
+      var song = find_(rows_('songs', room), function (r) { return r.id === String(b.songId || ''); });
       if (!song) throw fail_('not_found');
       var need = splitNeed_(song.need);
       var parts = uniq_((Array.isArray(b.parts) ? b.parts : []).map(String));
       if (!name || !voter || !parts.length || parts.some(function (p) { return need.indexOf(p) < 0; })) throw fail_('invalid');
-      var taken = readTab_('slots').filter(function (r) { return r.songId === song.id; }).map(function (r) { return r.part; });
+      var taken = rows_('slots', room).filter(function (r) { return r.songId === song.id; }).map(function (r) { return r.part; });
       if (parts.some(function (p) { return taken.indexOf(p) > -1; })) throw fail_('taken');
       var ssh = tab_('slots');
       parts.forEach(function (p) {
-        appendObj_(ssh, 'slots', { songId: song.id, part: p, name: name, transferable: b.transferable ? 'TRUE' : 'FALSE', voter: voter, createdAt: now_() });
+        appendObj_(ssh, 'slots', { songId: song.id, part: p, name: name, transferable: b.transferable ? 'TRUE' : 'FALSE', voter: voter, createdAt: now_(), room: room });
       });
       return;
     }
 
     case 'cancel': {
-      var slot = find_(readTab_('slots'), function (r) { return r.songId === String(b.songId || '') && r.part === String(b.part || ''); });
+      var slot = find_(rows_('slots', room), function (r) { return r.songId === String(b.songId || '') && r.part === String(b.part || ''); });
       if (!slot) throw fail_('not_found');
       if (!admin && !(voter && slot.voter === voter)) throw fail_('not_owner');
       tab_('slots').deleteRow(slot._row);
@@ -149,23 +289,23 @@ function dispatch_(b, voter) {
       var needIn = Array.isArray(b.need) ? b.need.map(String) : [];
       var needOk = PARTS.filter(function (p) { return needIn.indexOf(p) > -1; });
       var evId = clean_(b.eventId, 20);
-      if (!find_(readTab_('events'), function (r) { return r.id === evId; })) throw fail_('invalid', '합주를 다시 골라 주세요');
+      if (!find_(rows_('events', room), function (r) { return r.id === evId; })) throw fail_('invalid', '합주를 다시 골라 주세요');
       if (!title || !artist || !needOk.length || !by || !voter) throw fail_('invalid');
       if (link && !/^https?:\/\//i.test(link)) throw fail_('invalid', '링크는 https:// 로 시작해야 해요');
       if (!link) link = 'https://www.youtube.com/results?search_query=' + encodeURIComponent(artist + ' ' + title);
       appendObj_(tab_('songs'), 'songs', {
         id: 's' + Utilities.getUuid().replace(/-/g, '').slice(0, 10), eventId: evId, title: title, artist: artist,
-        link: link, need: needOk.join(','), by: by, voter: voter, createdAt: now_()
+        link: link, need: needOk.join(','), by: by, voter: voter, createdAt: now_(), room: room
       });
       return;
     }
 
     case 'removeSong': {
-      var rs = find_(readTab_('songs'), function (r) { return r.id === String(b.songId || ''); });
+      var rs = find_(rows_('songs', room), function (r) { return r.id === String(b.songId || ''); });
       if (!rs) throw fail_('not_found');
       if (!admin && !(voter && rs.voter === voter)) throw fail_('not_owner');
       var slsh = tab_('slots');
-      readTab_('slots').filter(function (r) { return r.songId === rs.id; })
+      rows_('slots', room).filter(function (r) { return r.songId === rs.id; })
         .sort(function (a, c) { return c._row - a._row; })
         .forEach(function (r) { slsh.deleteRow(r._row); });
       tab_('songs').deleteRow(rs._row);
@@ -175,7 +315,7 @@ function dispatch_(b, voter) {
     case 'suggest': {
       var text = clean_(b.text, LIM.text);
       if (!text) throw fail_('invalid', '내용을 적어 주세요');
-      appendObj_(tab_('suggestions'), 'suggestions', { createdAt: now_(), name: name || '익명', text: text, 'private': b['private'] ? 'TRUE' : 'FALSE' });
+      appendObj_(tab_('suggestions'), 'suggestions', { createdAt: now_(), name: name || '익명', text: text, 'private': b['private'] ? 'TRUE' : 'FALSE', room: room });
       return;
     }
 
@@ -184,16 +324,17 @@ function dispatch_(b, voter) {
       var month = clean_(b.month, 7), ntext = clean_(b.text, LIM.text);
       if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw fail_('invalid');
       var nsh = tab_('notices');
-      var nrow = find_(readTab_('notices'), function (r) { return r.month === month; });
+      var nrow = find_(rows_('notices', room), function (r) { return r.month === month; });
       if (!ntext) { if (nrow) nsh.deleteRow(nrow._row); return; }
-      if (nrow) writeRow_(nsh, nrow._row, 'notices', { month: month, text: ntext, updatedAt: now_() });
-      else appendObj_(nsh, 'notices', { month: month, text: ntext, updatedAt: now_() });
+      var no = { month: month, text: ntext, updatedAt: now_(), room: room };
+      if (nrow) writeRow_(nsh, nrow._row, 'notices', no);
+      else appendObj_(nsh, 'notices', no);
       return;
     }
 
     case 'setEvent': {
       requireAdmin_(b.key);
-      var ev = find_(readTab_('events'), function (r) { return r.id === String(b.id || ''); });
+      var ev = find_(rows_('events', room), function (r) { return r.id === String(b.id || ''); });
       if (!ev) throw fail_('not_found');
       var nd = clean_(b.date, 10);
       if (ev.kind !== 'flash' && nd && !isDate_(nd)) throw fail_('invalid', '날짜를 확인해 주세요'); // 비우면 '날짜를 정하는 중'
@@ -207,6 +348,7 @@ function dispatch_(b, voter) {
       ev.time = clean_(b.time, LIM.time);
       ev.place = clean_(b.place, LIM.place);
       ev.status = clean_(b.status, LIM.status);
+      ev.room = room;
       writeRow_(tab_('events'), ev._row, 'events', ev);
       return;
     }
@@ -218,32 +360,45 @@ function dispatch_(b, voter) {
 
 /* ================================================================ 읽기 */
 
-/** 시트 전체 → 방 데이터 (투표자 id 포함, 서버 안에서만) */
-function store_(fresh) {
+/** 탭을 요청 안에서 한 번씩만 읽는 도우미 */
+function tabReader_() {
+  var memo = {};
+  return function (name) { return memo[name] || (memo[name] = readTab_(name)); };
+}
+
+/** 한 방의 데이터 (투표자 id 포함, 서버 안에서만) */
+function store_(room, fresh) {
   var cache = CacheService.getScriptCache();
   if (!fresh) {
-    var hit = cache.get(CACHE_KEY);
+    var hit = cache.get(CACHE_KEY + room);
     if (hit) { try { return JSON.parse(hit); } catch (e) { /* 다시 읽기 */ } }
   }
+  var s = buildStore_(room, tabReader_());
+  try { cache.put(CACHE_KEY + room, JSON.stringify(s), 30); } catch (e) { /* 캐시 용량 초과 등은 무시 */ }
+  return s;
+}
+
+function buildStore_(room, t) {
+  var of = function (name) { return t(name).filter(function (r) { return r.room === room; }); };
   var settings = {};
-  readTab_('settings').forEach(function (r) { if (r.key) settings[r.key] = r.value; });
+  of('settings').forEach(function (r) { if (r.key) settings[r.key] = r.value; });
   settings.goal = Number(settings.goal) || 6;
 
-  var songs = readTab_('songs').map(function (r) {
+  var songs = of('songs').map(function (r) {
     return { id: r.id, eventId: r.eventId, title: r.title, artist: r.artist, link: r.link, need: splitNeed_(r.need), by: r.by, voter: r.voter, createdAt: r.createdAt, slots: {} };
   });
   var byId = {};
   songs.forEach(function (s) { byId[s.id] = s; });
-  readTab_('slots').forEach(function (r) {
+  of('slots').forEach(function (r) {
     var s = byId[r.songId];
     if (s && s.need.indexOf(r.part) > -1 && !s.slots[r.part]) s.slots[r.part] = { name: r.name, transferable: bool_(r.transferable), voter: r.voter };
   });
 
   var notices = {};
-  readTab_('notices').forEach(function (r) { if (r.month && r.text) notices[r.month] = r.text; });
+  of('notices').forEach(function (r) { if (r.month && r.text) notices[r.month] = r.text; });
 
   var gigs = [], gmap = {};
-  readTab_('archive').forEach(function (r) {
+  of('archive').forEach(function (r) {
     if (!r.gigId) return;
     var g = gmap[r.gigId];
     if (!g) {
@@ -253,22 +408,20 @@ function store_(fresh) {
     if (r.songTitle) g.songs.push({ no: Number(r.no) || g.songs.length + 1, title: r.songTitle, artist: r.artist, lineup: r.lineup });
   });
 
-  var room = {
+  return {
     settings: settings,
-    events: readTab_('events').map(function (r) {
+    events: of('events').map(function (r) {
       return { id: r.id, kind: r.kind || 'regular', name: r.name, season: r.season, date: r.date, time: r.time, place: r.place, status: r.status, voteFrom: r.voteFrom, voteTo: r.voteTo };
     }),
     songs: songs,
-    attendance: readTab_('attendance').map(function (r) { return { date: r.date, name: r.name, status: r.status, voter: r.voter }; }),
-    votes: readTab_('votes').map(function (r) { return { date: r.date, name: r.name, voter: r.voter }; }),
+    attendance: of('attendance').map(function (r) { return { date: r.date, name: r.name, status: r.status, voter: r.voter }; }),
+    votes: of('votes').map(function (r) { return { date: r.date, name: r.name, voter: r.voter }; }),
     notices: notices,
-    suggestions: readTab_('suggestions').map(function (r) { return { name: r.name, text: r.text, 'private': bool_(r['private']), at: r.createdAt }; }).reverse(),
+    suggestions: of('suggestions').map(function (r) { return { name: r.name, text: r.text, 'private': bool_(r['private']), at: r.createdAt }; }).reverse(),
     archive: gigs,
-    ranking: readTab_('ranking').filter(function (r) { return r.name; }).map(function (r) { return { name: r.name, count: Number(r.count) || 0 }; }),
+    ranking: of('ranking').filter(function (r) { return r.name; }).map(function (r) { return { name: r.name, count: Number(r.count) || 0 }; }),
     updatedAt: now_()
   };
-  try { cache.put(CACHE_KEY, JSON.stringify(room), 30); } catch (e) { /* 캐시 용량 초과 등은 무시 */ }
-  return room;
 }
 
 /** 투표자 id 는 내보내지 않고, 요청한 사람 것만 mine 으로 표시. 방장만 보기 건의는 빼고. */
@@ -302,17 +455,26 @@ function tab_(name) {
   return sh;
 }
 
+/** 탭 전체 → 줄 객체. room 칸이 빈 줄은 기본 방(jamiro) 것으로 본다. */
 function readTab_(name) {
   var sh = tab_(name), cols = TABS[name], last = sh.getLastRow();
   if (last < 2) return [];
   var vals = sh.getRange(2, 1, last - 1, cols.length).getDisplayValues();
+  var hasRoom = cols.indexOf('room') > -1;
   var out = [];
   for (var i = 0; i < vals.length; i++) {
     var o = { _row: i + 2 }, empty = true;
     for (var c = 0; c < cols.length; c++) { o[cols[c]] = String(vals[i][c]).trim(); if (o[cols[c]]) empty = false; }
-    if (!empty) out.push(o);
+    if (empty) continue;
+    if (hasRoom && !o.room) o.room = DEFAULT_ROOM;
+    out.push(o);
   }
   return out;
+}
+
+/** 한 방의 줄만 */
+function rows_(name, room) {
+  return readTab_(name).filter(function (r) { return r.room === room; });
 }
 
 function rowOf_(name, obj) {
@@ -371,46 +533,55 @@ function requireAdmin_(key) {
   if (!key || String(key) !== k) { Utilities.sleep(800); throw fail_('bad_key'); }
 }
 
-/* ================================================================ 처음 한 번: setup() */
+/* ================================================================ 처음 한 번: setup() (다시 실행해도 안전) */
 
 function setup() {
   var ss = ss_();
+  var migrated = [];
   Object.keys(TABS).forEach(function (name) {
     var sh = ss.getSheetByName(name) || ss.insertSheet(name);
     var cols = TABS[name];
     sh.getRange(1, 1, sh.getMaxRows(), cols.length).setNumberFormat('@');
     sh.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight('bold');
     sh.setFrozenRows(1);
+    // 예전 시트: room 칸(맨 끝)이 빈 줄은 jamiro 로 채운다
+    var ri = cols.indexOf('room'), last = sh.getLastRow();
+    if (ri < 0 || last < 2) return;
+    var vals = sh.getRange(2, 1, last - 1, cols.length).getDisplayValues();
+    var filled = 0;
+    var col = vals.map(function (row) {
+      var any = row.some(function (v, j) { return j !== ri && String(v).trim(); });
+      if (any && !String(row[ri]).trim()) { filled++; return [DEFAULT_ROOM]; }
+      return [row[ri]];
+    });
+    if (filled) { sh.getRange(2, ri + 1, col.length, 1).setNumberFormat('@').setValues(col); migrated.push(name + ' ' + filled + '줄'); }
   });
   // 빈 기본 시트 정리
   var def = ss.getSheetByName('Sheet1') || ss.getSheetByName('시트1');
   if (def && ss.getSheets().length > 1 && def.getLastRow() === 0) ss.deleteSheet(def);
 
-  var seeded = [];
-  function seedTab(name, rows) {
-    var sh = ss.getSheetByName(name);
-    if (sh.getLastRow() > 1 || !rows.length) return; // 이미 데이터가 있으면 건드리지 않는다
-    var vals = rows.map(function (o) { return rowOf_(name, o); });
-    sh.getRange(2, 1, vals.length, TABS[name].length).setNumberFormat('@').setValues(vals);
-    seeded.push(name + ' ' + rows.length + '줄');
+  // 합주방: 하나도 없으면 기본 방
+  if (!readTab_('rooms').length) {
+    appendObj_(tab_('rooms'), 'rooms', { id: DEFAULT_ROOM, name: '자미로콰이방', subtitle: '합주예약 시스템', color: 'orange', order: '1', active: 'TRUE' });
   }
 
-  // 새 방: 곡·파트·출석·투표·공지·기록·순위는 비워 둔다.
-  seedTab('settings', [
-    { key: 'goal', value: '6' }
-  ]);
-  // ★ 합주 날짜는 이 탭에서 정해요 ★
+  // 방마다 합주 줄·목표 곡 수가 없으면 채운다. 있으면 건드리지 않는다.
+  // ★ 합주 날짜는 events 탭에서 정해요 ★
   //   정기: date 에 'YYYY-MM-DD' (비우면 화면에 '날짜를 정하는 중이에요')
   //   번개: voteFrom / voteTo 에 'YYYY-MM' (비우면 투표가 숨겨져요)
-  //   id 는 바꾸지 마세요. 정기 합주를 더 하려면 r2, r3 … 줄을 더해요.
-  seedTab('events', [
-    { id: 'r1', kind: 'regular', name: '다음 합주', season: '', date: '2027-01-29', time: '', place: '', status: '곡 모으는 중', voteFrom: '', voteTo: '' },
-    { id: 'flash', kind: 'flash', name: '번개 합주', season: '미니 합주', date: '', time: '', place: '장소 조율 중', status: '희망일 투표 준비 중', voteFrom: '', voteTo: '' }
-  ]);
+  //   id 는 바꾸지 마세요. 정기 합주를 더 하려면 같은 room 으로 r2, r3 … 줄을 더해요.
+  var seeded = [];
+  var cache = CacheService.getScriptCache();
+  roomsAll_().forEach(function (r) {
+    var added = seedRoom_(r.id, seedEvents_(r.id === DEFAULT_ROOM ? '2027-01-29' : ''));
+    if (added.length) seeded.push(r.id + '(' + added.join('·') + ')');
+    cache.remove(CACHE_KEY + r.id);
+  });
+  cache.remove(ROOMS_CACHE);
 
-  CacheService.getScriptCache().remove(CACHE_KEY);
   var hasKey = !!PropertiesService.getScriptProperties().getProperty('ADMIN_KEY');
-  var msg = '준비 끝. ' + (seeded.length ? '채운 탭: ' + seeded.join(', ') : '이미 데이터가 있어서 그대로 뒀어요') +
+  var msg = '준비 끝. ' + (seeded.length ? '채운 방: ' + seeded.join(', ') : '이미 데이터가 있어서 그대로 뒀어요') +
+    (migrated.length ? ' / room 칸을 jamiro 로 채움: ' + migrated.join(', ') : '') +
     (hasKey ? '' : ' / 주의: ADMIN_KEY 가 아직 없어요 (프로젝트 설정 → 스크립트 속성)');
   console.log(msg);
   return msg;

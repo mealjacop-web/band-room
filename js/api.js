@@ -1,18 +1,36 @@
 /*
  * 데이터 어댑터 — 화면(app.js)은 이 파일만 바라본다.
  *
+ *  합주방이 여러 개예요. 모든 읽기·쓰기는 "지금 방"(api.currentRoom) 기준이고,
+ *  마지막으로 고른 방은 이 기기 localStorage('jamiro-room')에 기억해요.
+ *
  *  BAND_API_URL 이 비어 있으면  → 체험 모드. 이 브라우저 localStorage 안에서
  *                                   서버(Code.gs)와 같은 규칙으로 동작한다.
  *  BAND_API_URL 이 있으면        → Apps Script 웹 앱.
- *      읽기  GET  {URL}?action=room&voter=…
- *      쓰기  POST {URL}  Content-Type: text/plain;charset=utf-8  body: JSON {action, …}
+ *      방 목록 GET  {URL}?action=rooms                       → { ok, rooms:[…] }
+ *      방 읽기 GET  {URL}?action=room&room=<id>&voter=…      → { ok, room, info }
+ *      쓰기    POST {URL}  Content-Type: text/plain;charset=utf-8  body: JSON {action, room, …}
  *            (text/plain 이라 CORS preflight 가 없다. Apps Script 의 302 는 fetch 가 따라간다.)
+ *      방 관리 POST {action:'addRoom', key, name, subtitle, color} / {action:'setRoom', key, id, …} → { ok, rooms, info }
  *
- *  두 모드 모두 응답은 { ok:true, room } 또는 { ok:false, error:'code', message }.
+ *  응답은 { ok:true, … } 또는 { ok:false, error:'code', message }.
+ *
+ *  api = createApi(url)
+ *    api.listRooms()          → [{ id, name, subtitle, color, colorHex, order, next:{id,name,date}|null, songs, confirmed, going }]
+ *    api.currentRoom = 'id'   지금 방 정하기 (null 이면 지우기). 읽으면 지금 방 id 또는 ''.
+ *    api.load()               → 지금 방 데이터 (예전과 같은 모양). api.info 에 방 이름·색.
+ *    api.send(action, body)   → { room, info } (방 관리는 { rooms, info })
  */
 
 export const PARTS = ['V', 'G1', 'G2', 'B', 'D', 'K'];
 export const PART_NAME = { V: '보컬', G1: '기타1', G2: '기타2', B: '베이스', D: '드럼', K: '키보드' };
+/* 합주방 색은 브랜드 네 가지 중 하나 */
+export const ROOM_COLORS = { orange: '#E4512B', mustard: '#D9A43A', mint: '#74BFA6', lavender: '#8E7CC3' };
+export const DEFAULT_ROOM = 'jamiro';
+/* 체험 모드 첫 방 (Code.gs setup() 의 rooms 첫 줄과 같다) */
+export const ROOMS = [
+  { id: 'jamiro', name: '자미로콰이방', subtitle: '합주예약 시스템', color: 'orange', order: 1, active: true },
+];
 
 export class ApiError extends Error {
   constructor(code, message) {
@@ -79,10 +97,10 @@ export const EVENTS = [
 /* ------------------------------------------------------------------ 시드 데이터
  * 새 방이라 비어서 시작해요. Code.gs setup() 과 같은 내용.
  */
-function seed() {
+function seed(events = EVENTS) {
   return {
     settings: { goal: 6, since: '', rankingNote: '' },
-    events: EVENTS.map((e) => ({ ...e })),
+    events: events.map((e) => ({ ...e })),
     songs: [],
     attendance: [],
     votes: [],
@@ -225,38 +243,127 @@ function reduce(store, b) {
   }
 }
 
+/* ------------------------------------------------------------------ 합주방 (Code.gs 와 같다) */
+
+const ROOM_LIM = { name: 20, subtitle: 30 };
+const NEW_ROOM_EVENTS = EVENTS.map((e) => ({ ...e, date: '' })); // 새 방: 날짜 없는 r1 + 투표 닫힌 flash
+
+function normColor(v) {
+  const s = String(v == null ? '' : v).trim().toLowerCase();
+  if (ROOM_COLORS[s]) return s;
+  return Object.keys(ROOM_COLORS).find((k) => ROOM_COLORS[k].toLowerCase() === s) || '';
+}
+function roomInfo(r) {
+  const color = normColor(r.color) || 'orange';
+  return { id: r.id, name: r.name || r.id, subtitle: r.subtitle || '', color, colorHex: ROOM_COLORS[color], order: Number(r.order) || 0 };
+}
+const byOrder = (a, b) => (Number(a.order) || 0) - (Number(b.order) || 0) || (a.name < b.name ? -1 : 1);
+
+/** 방 목록 카드용 숫자: 이번 합주(다가오는 정기 합주, 없으면 날짜 정하는 중인 합주) 기준 */
+export function roomStats(store) {
+  const today = todayIso();
+  const evs = store.events || [];
+  const cur = evs.filter((e) => e.kind !== 'flash' && e.date && e.date >= today).sort((a, b) => (a.date < b.date ? -1 : 1))[0]
+    || evs.find((e) => e.kind !== 'flash' && !e.date) || null;
+  const songs = cur ? store.songs.filter((x) => x.eventId === cur.id) : [];
+  return {
+    next: cur ? { id: cur.id, name: cur.name, date: cur.date || '' } : null,
+    songs: songs.length,
+    confirmed: songs.filter((x) => x.need.length && x.need.every((p) => x.slots[p])).length,
+    going: cur && cur.date ? store.attendance.filter((a) => a.date === cur.date && a.status === 'go').length : 0,
+  };
+}
+
+/** 체험 모드 방 관리 (서버에서는 방장 비밀번호가 필요해요. 체험 모드는 이 기기 안이라 묻지 않아요) */
+function reduceRooms(db, b) {
+  if (b.action === 'addRoom') {
+    const name = clean(b.name, ROOM_LIM.name);
+    if (!name) fail('invalid', '방 이름을 적어 주세요');
+    const color = b.color ? normColor(b.color) : 'orange';
+    if (!color) fail('invalid', '색은 orange, mustard, mint, lavender 중에서 골라 주세요');
+    let id = clean(b.id, 24).toLowerCase();
+    if (id && !/^[a-z0-9][a-z0-9-]{1,23}$/.test(id)) fail('invalid', '방 id 는 영문 소문자·숫자·- 로 2~24자예요');
+    if (!id) id = 'room-' + Math.random().toString(36).slice(2, 8);
+    if (db.rooms.some((r) => r.id === id)) fail('invalid', '이미 있는 방 id 예요');
+    const order = db.rooms.reduce((m, r) => Math.max(m, Number(r.order) || 0), 0) + 1;
+    const row = { id, name, subtitle: clean(b.subtitle, ROOM_LIM.subtitle), color, order, active: true };
+    db.rooms.push(row);
+    db.data[id] = seed(NEW_ROOM_EVENTS);
+    return row;
+  }
+  // setRoom
+  const r = db.rooms.find((x) => x.id === clean(b.id, 24));
+  if (!r) fail('no_room');
+  if (b.name != null) { const n = clean(b.name, ROOM_LIM.name); if (!n) fail('invalid', '방 이름을 적어 주세요'); r.name = n; }
+  if (b.subtitle != null) r.subtitle = clean(b.subtitle, ROOM_LIM.subtitle);
+  if (b.color != null) { const c = normColor(b.color); if (!c) fail('invalid', '색은 orange, mustard, mint, lavender 중에서 골라 주세요'); r.color = c; }
+  if (b.order != null) { const o = Number(b.order); if (!isFinite(o)) fail('invalid'); r.order = o; }
+  if (b.active != null) r.active = b.active === true || /^(true|y|yes|1|o)$/i.test(String(b.active));
+  return r;
+}
+
 /* ------------------------------------------------------------------ 어댑터 */
 
-const DEMO_KEY = 'jamiro-demo-room-v1';
+const ROOM_KEY = 'jamiro-room';      // 마지막으로 고른 방
+const DEMO_KEY = 'jamiro-demo-v2';   // { rooms:[…], data:{ [방 id]: 저장본 } }
+const DEMO_KEY_V1 = 'jamiro-demo-room-v1'; // 방이 하나뿐이던 때 → jamiro 방으로 옮긴다
 
 function createDemo(voter) {
   let mem = null;
   const read = () => {
     if (mem) return mem;
     try { mem = JSON.parse(localStorage.getItem(DEMO_KEY)); } catch (e) { mem = null; }
-    if (!mem || !Array.isArray(mem.songs)) mem = seed();
-    mem.events = EVENTS.map((e) => ({ ...e })); // 일정은 늘 위 EVENTS 를 따른다
+    if (!mem || !Array.isArray(mem.rooms) || !mem.data) {
+      let old = null;
+      try { old = JSON.parse(localStorage.getItem(DEMO_KEY_V1)); } catch (e) { old = null; }
+      mem = { rooms: ROOMS.map((r) => ({ ...r })), data: { [DEFAULT_ROOM]: old && Array.isArray(old.songs) ? old : seed() } };
+    }
+    mem.rooms.forEach((r) => {
+      const s = mem.data[r.id];
+      if (!s || !Array.isArray(s.songs)) mem.data[r.id] = seed(r.id === DEFAULT_ROOM ? EVENTS : NEW_ROOM_EVENTS);
+    });
+    mem.data[DEFAULT_ROOM].events = EVENTS.map((e) => ({ ...e })); // 첫 방 일정은 늘 위 EVENTS 를 따른다
     return mem;
   };
-  const write = (s) => {
-    mem = s;
-    try { localStorage.setItem(DEMO_KEY, JSON.stringify(s)); } catch (e) { /* 저장 공간 없음: 메모리로만 */ }
+  const write = (db) => {
+    mem = db;
+    try { localStorage.setItem(DEMO_KEY, JSON.stringify(db)); } catch (e) { /* 저장 공간 없음: 메모리로만 */ }
   };
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const roomOf = (db, id) => {
+    const r = db.rooms.find((x) => x.id === (id || DEFAULT_ROOM));
+    if (!r || r.active === false) fail('no_room');
+    return r;
+  };
+  const list = (db) => db.rooms.filter((r) => r.active !== false).sort(byOrder).map((r) => ({ ...roomInfo(r), ...roomStats(db.data[r.id]) }));
   return {
     mode: 'demo',
-    async load() {
+    async listRooms() {
+      await wait(120);
+      mem = null;
+      return list(read());
+    },
+    async load(room) {
       await wait(160);
       mem = null; // 다른 탭에서 바꾼 것도 읽는다
-      return sanitize(read(), voter);
+      const db = read();
+      const r = roomOf(db, room);
+      return { room: sanitize(db.data[r.id], voter), info: roomInfo(r) };
     },
-    async send(action, payload) {
+    async send(action, payload, room) {
       await wait(220);
-      const store = JSON.parse(JSON.stringify(read()));
+      const db = JSON.parse(JSON.stringify(read()));
+      if (action === 'addRoom' || action === 'setRoom') {
+        const r = reduceRooms(db, { ...payload, action });
+        write(db);
+        return { rooms: list(db), info: roomInfo(r) };
+      }
+      const r = roomOf(db, room);
+      const store = db.data[r.id];
       reduce(store, { ...payload, action, voter });
       store.updatedAt = new Date().toISOString();
-      write(store);
-      return { room: sanitize(store, voter) };
+      write(db);
+      return { room: sanitize(store, voter), info: roomInfo(r) };
     },
   };
 }
@@ -280,31 +387,72 @@ async function fetchJson(url, init) {
 }
 
 function createLive(baseUrl, voter) {
+  const sep = baseUrl.includes('?') ? '&' : '?';
   return {
     mode: 'live',
-    async load() {
-      const sep = baseUrl.includes('?') ? '&' : '?';
-      const url = baseUrl + sep + 'action=room&voter=' + encodeURIComponent(voter) + '&t=' + Date.now();
-      const data = await fetchJson(url, { method: 'GET', cache: 'no-store' });
-      return data.room;
+    async listRooms() {
+      const data = await fetchJson(baseUrl + sep + 'action=rooms&t=' + Date.now(), { method: 'GET', cache: 'no-store' });
+      return data.rooms || [];
     },
-    async send(action, payload) {
-      const body = JSON.stringify({ ...payload, action, voter });
-      const data = await fetchJson(baseUrl, {
+    async load(room) {
+      const url = baseUrl + sep + 'action=room&room=' + encodeURIComponent(room) + '&voter=' + encodeURIComponent(voter) + '&t=' + Date.now();
+      const data = await fetchJson(url, { method: 'GET', cache: 'no-store' });
+      return { room: data.room, info: data.info || null };
+    },
+    async send(action, payload, room) {
+      const body = JSON.stringify({ ...payload, action, room, voter });
+      return fetchJson(baseUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body,
-      });
-      return data; // { ok, room?, ... }
+      }); // { ok, room?, info?, rooms?, … }
     },
   };
+}
+
+function savedRoom() {
+  try { return localStorage.getItem(ROOM_KEY) || ''; } catch (e) { return ''; }
 }
 
 export function createApi(url) {
   const voter = getVoter();
   const u = String(url || "").trim();
-  const api = u ? createLive(u, voter) : createDemo(voter);
-  api.voter = voter;
+  const impl = u ? createLive(u, voter) : createDemo(voter);
+  let room = savedRoom();
+  const api = {
+    mode: impl.mode,
+    voter,
+    info: null,   // 지금 방 { id, name, subtitle, color, colorHex, order } — load/send 뒤에 채워진다
+    rooms: null,  // 마지막으로 받은 방 목록
+    get currentRoom() { return room; },
+    set currentRoom(id) {
+      room = String(id || '');
+      if (!this.info || this.info.id !== room) this.info = (this.rooms || []).find((r) => r.id === room) || null;
+      try { if (room) localStorage.setItem(ROOM_KEY, room); else localStorage.removeItem(ROOM_KEY); } catch (e) { /* 무시 */ }
+    },
+    async listRooms() {
+      const list = await impl.listRooms();
+      this.rooms = list;
+      return list;
+    },
+    /** 지금 방 데이터 (예전 room 모양 그대로) */
+    async load() {
+      if (!room) throw new ApiError('no_room');
+      const asked = room;
+      const res = await impl.load(asked);
+      if (asked === room && res.info) this.info = res.info;
+      return res.room;
+    },
+    /** 쓰기. 방 관리(addRoom/setRoom)가 아니면 지금 방에 쓴다. */
+    async send(action, payload) {
+      const admin = action === 'addRoom' || action === 'setRoom';
+      if (!admin && !room) throw new ApiError('no_room');
+      const res = await impl.send(action, payload, room);
+      if (res && res.rooms) this.rooms = res.rooms;
+      if (res && res.info && res.info.id === room) this.info = res.info;
+      return res;
+    },
+  };
   return api;
 }
 
@@ -324,6 +472,7 @@ export function errorText(err) {
     no_admin_key: '서버에 관리자 비밀번호가 아직 없어요. 안내서대로 ADMIN_KEY를 넣어 주세요',
     demo_admin: '체험 모드에서는 관리자 기능이 꺼져 있어요. 서버를 연결하면 켜져요',
     invalid: '입력을 다시 확인해 주세요',
+    no_room: '없거나 닫힌 합주방이에요. 방을 다시 골라 주세요',
   };
   if (code === 'invalid' && err.message && err.message !== 'invalid') return err.message;
   return map[code] || (err && err.message) || '알 수 없는 문제가 생겼어요';
