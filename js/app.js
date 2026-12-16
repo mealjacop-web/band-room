@@ -14,7 +14,7 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&':
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
 /* 기기에 남기는 것: 닉네임, 첫 안내 봤는지, 화면 상태, 내가 보낸 '방장만 보기' 건의 */
-const PREF_KEY = 'bband-prefs-v1';
+const PREF_KEY = 'jamiro-prefs-v1';
 const prefs = (() => {
   let p = {};
   try { p = JSON.parse(localStorage.getItem(PREF_KEY)) || {}; } catch (e) { p = {}; }
@@ -36,7 +36,7 @@ const st = {
   guideOpen: false,
   kakaoOpen: false,
   adOpen: false,
-  adminKey: (() => { try { return sessionStorage.getItem('bband-admin') || ''; } catch (e) { return ''; } })(),
+  adminKey: (() => { try { return sessionStorage.getItem('jamiro-admin') || ''; } catch (e) { return ''; } })(),
   adminSugg: null,
 };
 const saveUi = () => { prefs.ui = { ev: st.ui.ev, filter: st.ui.filter, open: st.ui.open }; savePrefs(); };
@@ -98,6 +98,11 @@ const events = () => (R() ? R().events : []);
 const evById = (id) => events().find((e) => e.id === id);
 const regular = () => events().filter((e) => e.kind !== 'flash' && e.date).sort((a, b) => (a.date < b.date ? -1 : 1));
 const nextEvent = () => regular().find((e) => !isPast(e.date)) || null;
+/* 날짜가 아직 없는 정기 합주 (EVENTS / events 탭에서 date 를 비워 둔 줄) */
+const pendingEvent = () => events().find((e) => e.kind !== 'flash' && !e.date) || null;
+/* 이번 합주 = 다가오는 날짜가 있는 합주, 없으면 날짜를 정하는 중인 합주 */
+const currentEvent = () => nextEvent() || pendingEvent();
+const flashOpen = (e) => e.kind === 'flash' && flashMonths(e).length > 0;
 const flashMonths = (e) => (e.voteFrom ? monthsBetween(e.voteFrom, e.voteTo || e.voteFrom) : []);
 function nearestEvent() {
   let best = null;
@@ -210,7 +215,7 @@ async function act(action, payload, optimistic, opts = {}) {
 
 /* =================================================================== 불러오기 */
 
-const CACHE_KEY = 'bband-room-cache';
+const CACHE_KEY = 'jamiro-room-cache';
 const stableKey = (room) => JSON.stringify({ ...room, updatedAt: 0 });
 
 function setRoom(room, fromWrite) {
@@ -278,6 +283,20 @@ function rsvpBlock(date, full) {
 }
 
 function ticket(e) {
+  if (!e.date) {
+    return '<article class="ticket tk-pending" aria-label="' + esc(e.name) + ', 날짜를 정하는 중">' +
+      '<span class="tk-tape" aria-hidden="true"></span>' +
+      '<div class="tk-main">' +
+        '<p class="tk-kind">' + esc(e.name) + (e.season ? ' · ' + esc(e.season) : '') + '</p>' +
+        '<p class="tk-date tk-tbd"><span class="num" aria-hidden="true">?.??</span><span class="tk-wd">날짜를 정하는 중이에요</span></p>' +
+        '<p class="tk-meta"><b>' + esc(e.place || '장소도 곧 알려 드려요') + '</b><span>정해지면 여기에 바로 떠요</span></p>' +
+      '</div>' +
+      '<div class="tk-stub">' +
+        '<span class="tk-dday tk-soon">곧<br>공지</span>' +
+        '<span class="tk-go">곡은 지금부터<b>모아요</b></span>' +
+      '</div>' +
+    '</article>';
+  }
   const d = pd(e.date), n = daysTo(e.date);
   return '<article class="ticket" aria-label="' + esc(e.name + ' ' + mdK(e.date) + ' ' + e.place) + '">' +
     '<span class="tk-tape" aria-hidden="true"></span>' +
@@ -303,27 +322,28 @@ function prettyLink(u) {
 function kakaoText(ev, onlyOk) {
   const e = evById(ev), list = songsOf(ev), ok = list.filter((s) => left(s) === 0), wait = list.filter((s) => left(s) > 0);
   const line = (s) => songNo(s) + '. ' + s.title + ' - ' + s.artist + ' (' + filled(s) + '/' + s.need.length + ')\n' + prettyLink(s.link);
-  let out = '[2027 B급 하드락방] ' + e.name + (e.date ? ' · ' + mdK(e.date) : '') + ' 송폼\n확정곡 ' + ok.length + '/' + goal() + '\n\n■ 확정곡\n' + (ok.length ? ok.map(line).join('\n') : '아직 없어요');
+  let out = '[자미로콰이방] ' + e.name + (e.date ? ' · ' + mdK(e.date) : ' · 날짜 미정') + ' 송폼\n확정곡 ' + ok.length + '/' + goal() + '\n\n■ 확정곡\n' + (ok.length ? ok.map(line).join('\n') : '아직 없어요');
   if (!onlyOk) out += '\n\n■ 멤버 모집 중\n' + (wait.length ? wait.map(line).join('\n') : '없어요');
   return out;
 }
 
 function renderNow() {
   const v = $('#v-now');
-  const e = nextEvent();
+  const e = currentEvent();
   let h = '<div class="pagehead"><h2 id="h-now">이번 합주</h2></div>';
   if (!e) {
-    v.innerHTML = h + '<div class="empty"><p class="hand">다음 합주를 정하는 중이에요</p><p>일정이 정해지면 여기에 바로 떠요. 번개 합주 투표는 일정 탭에서 할 수 있어요.</p><a class="btn" href="#schedule">일정 보기</a></div>';
+    v.innerHTML = h + '<div class="empty"><p class="hand">날짜를 정하는 중이에요</p><p>합주 날짜가 정해지면 여기에 티켓이 붙어요. 그때 참석 응답과 곡 모으기가 열려요.</p><a class="btn" href="#schedule">일정 보기</a></div>';
     return;
   }
   const list = songsOf(e.id), ok = confirmedOf(e.id).length, G = goal();
   h += '<div class="now-grid"><div class="now-a">';
   h += ticket(e);
-  h += '<div class="rsvp"><p class="q">이 날 올 수 있어요?' + (prefs.nick ? '' : '<span>누르면 닉네임부터 물어봐요</span>') + '</p>' + rsvpBlock(e.date) + '</div>';
+  if (e.date) h += '<div class="rsvp"><p class="q">이 날 올 수 있어요?' + (prefs.nick ? '' : '<span>누르면 닉네임부터 물어봐요</span>') + '</p>' + rsvpBlock(e.date) + '</div>';
+  else h += '<div class="rsvp rsvp-off"><p class="q">참석 응답은 날짜가 정해지면 열려요</p><p class="sec-note">카톡방에 날짜가 올라오면 여기서 갈게요·못 가요·고민 중을 누를 수 있어요. 그 전에 하고 싶은 곡부터 올려 두세요.</p></div>';
   if (!prefs.seenGuide) {
     h += '<details class="guide"' + (st.guideOpen ? ' open' : '') + ' id="guideD"><summary><span class="g-q">처음 오셨나요?</span><span class="g-more">쓰는 법 보기</span></summary><ol>' +
       '<li>오른쪽 위에서 닉네임을 한 번 정해요.</li>' +
-      '<li>이번 합주에 갈 수 있는지 바로 위에서 응답해요.</li>' +
+      '<li>날짜가 정해지면 이번 합주에 갈 수 있는지 바로 위에서 응답해요.</li>' +
       '<li>곡 탭에서 하고 싶은 곡의 빈 파트에 참여해요. 필요한 파트가 다 차면 확정곡이 돼요.</li>' +
       '<li>하고 싶은 곡이 없으면 직접 올려요.</li></ol>' +
       '<div class="btnrow"><button class="btn solid" type="button" data-act="guide-ok">알겠어요</button><button class="btn" type="button" data-act="guide-copy">카톡 공지용 복사</button></div></details>';
@@ -331,7 +351,7 @@ function renderNow() {
   h += '<section class="sec sec-ok" aria-labelledby="h-ok"><div class="sec-h"><h3 id="h-ok">확정곡</h3><span class="scribble">' + G + '곡 모이면 셋리스트 완성!</span></div>' +
     '<div class="prog"><p class="big num" aria-label="확정곡 ' + ok + '곡, 목표 ' + G + '곡">' + ok + '<i>/' + G + '</i></p><div class="ticks" aria-hidden="true">' +
     Array.from({ length: G }, (_, i) => '<i' + (i < ok ? ' class="f"' : '') + '></i>').join('') + '</div></div>' +
-    '<p class="sec-note">필요한 파트가 모두 차면 확정곡이 돼요. ' + (list.length ? '올라온 ' + list.length + '곡 중 ' + (list.length - ok) + '곡이 멤버를 모으고 있어요.' : '아직 올라온 곡이 없어요.') + '</p>' +
+    '<p class="sec-note">필요한 파트가 모두 차면 확정곡이 돼요. ' + (list.length ? '올라온 ' + list.length + '곡 중 ' + (list.length - ok) + '곡이 멤버를 모으고 있어요.' : '아직 올라온 곡이 없어요. 첫 곡이 올라오면 여기 눈금이 채워져요.') + '</p>' +
     '<div class="btnrow"><a class="btn" href="#songs" data-act="goev" data-ev="' + e.id + '">곡 보러 가기</a></div></section>';
 
   h += '<section class="sec sec-tape" aria-labelledby="h-mine"><div class="sec-h"><h3 id="h-mine" class="taped">내 파트</h3>' + (prefs.nick ? '<span class="sec-aside">' + esc(prefs.nick) + '</span>' : '') + '</div>';
@@ -339,7 +359,7 @@ function renderNow() {
     h += '<p class="sec-note">닉네임을 정하면 내가 맡은 파트가 여기 모여요.</p><div class="btnrow"><button class="btn" type="button" data-act="nick">닉네임 정하기</button></div>';
   } else {
     const mine = list.map((s) => [s, s.need.filter((p) => isMySlot(s.slots[p]))]).filter(([, ps]) => ps.length);
-    if (!mine.length) h += '<p class="sec-note">아직 참여한 파트가 없어요. 곡 탭에서 빈자리를 골라 보세요.</p>';
+    if (!mine.length) h += '<p class="sec-note">' + (list.length ? '아직 참여한 파트가 없어요. 곡 탭에서 빈자리를 골라 보세요.' : '아직 올라온 곡이 없어서 맡은 파트도 없어요. 첫 곡을 올리면 내 파트도 고를 수 있어요.') + '</p>';
     else h += '<ul class="rows" id="myParts">' + mine.map(([s, ps]) => '<li class="row row-song"><span class="n num">' + songNo(s) + '</span><span class="row-t"><span class="t">' + esc(s.title) + '</span><span class="a">' + esc(s.artist) + '</span>' +
       '<span class="pts">' + ps.map((p) => '<span class="pt">' + PART_NAME[p] + (s.slots[p].transferable ? '<small> · 양보 가능</small>' : '') + '</span>').join('') + '</span></span>' +
       '<span class="row-side"><span class="mark ' + songState(s) + '">' + stateLabel(s) + ' <span class="num">' + filled(s) + '/' + s.need.length + '</span></span></span></li>').join('') + '</ul>';
@@ -347,7 +367,7 @@ function renderNow() {
   h += '</section></div><div class="now-b">';
 
   h += '<section class="sec sec-pl" aria-labelledby="h-pl"><div class="sec-h"><h3 id="h-pl">송폼 재생목록</h3><span class="scribble mint">' + (list.length ? '지금까지 ' + list.length + '곡 올라왔어요' : '첫 곡을 기다려요') + '</span></div>';
-  if (!list.length) h += '<p class="sec-note">아직 올라온 곡이 없어요. 첫 곡을 올려 보세요.</p>';
+  if (!list.length) h += '<div class="empty mini"><p class="hand">첫 곡을 올려 주세요</p><p class="sec-note">하고 싶은 곡을 올리면 송폼 링크와 함께 여기 쌓여요. 다른 멤버가 빈 파트에 참여할 수 있어요.</p><button class="btn hot" type="button" data-act="add">곡 올리기</button></div>';
   else {
     h += '<ol class="rows">' + list.map((s) => '<li class="row row-song"><span class="n num">' + songNo(s) + '</span><span class="row-t"><span class="t">' + esc(s.title) + '</span>' +
       '<a class="a link44" href="' + esc(s.link) + '" target="_blank" rel="noopener">' + esc(s.artist) + ' · 송폼 듣기</a></span>' +
@@ -356,7 +376,7 @@ function renderNow() {
   }
   h += '<div class="btnrow"><button class="btn solid" type="button" data-act="copy-ok"' + (ok ? '' : ' disabled aria-describedby="copyOkHint"') + '>확정곡만 복사</button>' +
     '<button class="btn" type="button" data-act="copy-all"' + (list.length ? '' : ' disabled') + '>전체 복사</button></div>' +
-    (ok ? '' : '<p class="hint" id="copyOkHint">확정곡이 생기면 [확정곡만 복사]를 누를 수 있어요.</p>');
+    (ok ? '' : '<p class="hint" id="copyOkHint">' + (list.length ? '확정곡이 생기면 [확정곡만 복사]를 누를 수 있어요.' : '곡이 올라오면 카톡에 붙일 목록을 복사할 수 있어요.') + '</p>');
   if (list.length) h += '<details class="kakao-d" id="kakaoD"' + (st.kakaoOpen ? ' open' : '') + '><summary>카톡에는 이렇게 붙어요</summary><pre class="kakao">' + esc(kakaoText(e.id, false)) + '</pre></details>';
   h += '</section></div></div>';
   v.innerHTML = h;
@@ -400,12 +420,12 @@ function songHtml(s) {
 }
 
 function eventOptions(sel) {
-  return events().map((x) => '<option value="' + esc(x.id) + '"' + (x.id === sel ? ' selected' : '') + '>' + esc(x.name) + (x.date ? ' · ' + md(x.date) + ' (' + WD[pd(x.date).getDay()] + ')' : ' · 날짜 투표 중') + '</option>').join('');
+  return events().map((x) => '<option value="' + esc(x.id) + '"' + (x.id === sel ? ' selected' : '') + '>' + esc(x.name) + (x.date ? ' · ' + md(x.date) + ' (' + WD[pd(x.date).getDay()] + ')' : x.kind === 'flash' ? (flashOpen(x) ? ' · 날짜 투표 중' : ' · 날짜 미정') : ' · 날짜 정하는 중') + '</option>').join('');
 }
 
 function renderSongs() {
   const u = st.ui;
-  if (!evById(u.ev)) u.ev = (nextEvent() || events()[0] || {}).id || '';
+  if (!evById(u.ev)) u.ev = (currentEvent() || events()[0] || {}).id || '';
   const all = songsOf(u.ev);
   const people = new Set();
   all.forEach((s) => s.need.forEach((p) => { if (s.slots[p]) people.add(s.slots[p].name); }));
@@ -418,23 +438,28 @@ function renderSongs() {
   let h = '<div class="pagehead"><h2 id="h-songs">곡</h2><p class="lede">하고 싶은 곡의 빈자리에 참여해요. 필요한 파트가 다 차면 확정곡이 돼요.</p></div>';
   h += '<div class="songs-top"><div class="field"><label for="evSel">어느 합주인가요?</label><div class="select"><select id="evSel">' + eventOptions(u.ev) + '</select></div></div>' +
     '<button class="btn hot" type="button" data-act="add">곡 올리기</button></div>';
+  if (!events().length) {
+    $('#v-songs').innerHTML = h.replace('<button class="btn hot" type="button" data-act="add">곡 올리기</button>', '') +
+      '<div class="empty"><p class="hand">합주를 정하는 중이에요</p><p>합주가 생기면 곡을 올리고 빈 파트에 참여할 수 있어요.</p></div>';
+    return;
+  }
   h += '<p class="count-line">올라온 곡 <b class="num">' + all.length + '</b><span class="dot">·</span>확정곡 <b class="num">' + confirmedOf(u.ev).length + '</b><span class="dot">·</span>목표 <b class="num">' + goal() + '</b></p>';
   const chip = (d, label) => '<button type="button" class="chip" data-act="filter" data-f="' + d[0] + '" aria-pressed="' + (u.filter === d[0]) + '"' + (label !== d[1] ? ' aria-label="' + d[1] + ' ' + all.filter(d[2]).length + '곡"' : '') + '>' + label + '<b class="num">' + all.filter(d[2]).length + '</b></button>';
-  h += '<div class="chips" role="group" aria-label="곡 거르기">' + defs.slice(0, 3).map((d) => chip(d, d[1])).join('') + '</div>';
-  h += '<div class="chips parts-f" role="group" aria-label="파트별 빈자리"><span class="chip-lab">빈자리</span>' + defs.slice(3).map((d) => chip(d, PART_NAME[d[0].slice(2)])).join('') + '</div>';
-  h += '<div class="tools"><label for="whoSel">참여자</label><div class="select"><select id="whoSel"><option value="">모두</option>' +
+  if (all.length) h += '<div class="chips" role="group" aria-label="곡 거르기">' + defs.slice(0, 3).map((d) => chip(d, d[1])).join('') + '</div>';
+  if (all.length) h += '<div class="chips parts-f" role="group" aria-label="파트별 빈자리"><span class="chip-lab">빈자리</span>' + defs.slice(3).map((d) => chip(d, PART_NAME[d[0].slice(2)])).join('') + '</div>';
+  if (all.length) h += '<div class="tools"><label for="whoSel">참여자</label><div class="select"><select id="whoSel"><option value="">모두</option>' +
     [...people].sort((a, b) => a.localeCompare(b, 'ko')).map((n) => '<option' + (u.who === n ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select></div>' +
     '<button class="btn quiet" type="button" data-act="refresh">새로고침</button></div>';
 
   if (!all.length) {
     const e = evById(u.ev);
-    h += '<div class="empty"><p class="hand">아직 첫 곡이 없어요</p><p>' + esc(e ? e.name : '이 합주') + '에서 하고 싶은 곡이 있으면 먼저 올려 주세요. 올린 곡에 다른 멤버가 파트로 참여할 수 있어요.</p><button class="btn solid" type="button" data-act="add">곡 올리기</button></div>';
+    h += '<div class="empty empty-songs"><p class="hand">첫 곡을 올려 주세요</p><p>' + esc(e ? e.name : '이 합주') + '에서 하고 싶은 곡이 있으면 먼저 올려 주세요. 보컬·기타·베이스·드럼·키보드 중 필요한 파트를 고르면, 다른 멤버가 빈자리에 참여할 수 있어요.</p><button class="btn solid" type="button" data-act="add">곡 올리기</button></div>';
   } else if (!list.length) {
     h += '<div class="empty"><p>조건에 맞는 곡이 없어요.</p><button class="btn" type="button" data-act="filter" data-f="all">전체 보기</button></div>';
   } else {
     h += '<div class="songlist">' + list.map(songHtml).join('') + '</div>';
   }
-  h += '<p class="note">빈자리를 누르면 저장된 닉네임으로 참여해요. 여러 파트를 한 번에 고를 수 있고, 내 자리를 다시 누르면 취소할 수 있어요.</p>';
+  if (all.length) h += '<p class="note">빈자리를 누르면 저장된 닉네임으로 참여해요. 여러 파트를 한 번에 고를 수 있고, 내 자리를 다시 누르면 취소할 수 있어요.</p>';
   $('#v-songs').innerHTML = h;
 }
 
@@ -466,7 +491,7 @@ function slotSheet(id, p) {
     const canCancel = sl.mine || !!st.adminKey;
     let body = '';
     if (sl.mine) body = '<p>내가 참여한 자리예요.' + (sl.transferable ? ' 양보 가능으로 표시돼 있어요.' : '') + '</p>';
-    else if (isMySlot(sl)) body = '<p>원래 사이트에서 옮겨 온 내 자리예요. 취소는 방장에게 말해 주세요.</p>';
+    else if (isMySlot(sl)) body = '<p>내 닉네임으로 된 자리지만 다른 기기에서 남겼어요. 취소는 그 기기에서 하거나 방장에게 말해 주세요.</p>';
     else body = '<p><b>' + esc(sl.name) + '</b> 님 자리예요. ' + (sl.transferable ? '양보 가능으로 표시돼 있으니 카톡방에서 이야기해 보세요.' : '다른 빈자리를 찾아보거나 카톡방에서 이야기해 보세요.') + '</p>';
     openSheet(sheetHead(title) + body + '<div class="btnrow">' +
       (canCancel ? '<button class="btn solid" type="button" id="drop">' + (sl.mine ? '참여 취소' : '이 자리 비우기 (관리자)') + '</button>' : '') +
@@ -634,7 +659,7 @@ function evPanel(e) {
     h += '<div class="calhead"><button class="btn sq" type="button" data-act="mon" data-ev="' + e.id + '" data-d="-1" aria-label="이전 달">‹</button><b>' + cm.slice(0, 4) + '년 ' + +cm.slice(5) + '월</b><button class="btn sq" type="button" data-act="mon" data-ev="' + e.id + '" data-d="1" aria-label="다음 달">›</button></div>';
     h += calendar(e, cm, sel);
     if (cm === e.date.slice(0, 7)) h += '<p class="handnote">' + mdW(e.date) + ', 합주하는 날</p>';
-    h += '<p class="cal-legend">동그라미가 예정일, 숫자는 갈게요 응답 수예요. 예정일과 전주·차주 토요일만 고를 수 있어요.</p>';
+    h += '<p class="cal-legend">동그라미가 예정일, 숫자는 갈게요 응답 수예요. 예정일과 그 전주·다음 주 같은 요일만 고를 수 있어요.</p>';
     h += '<div class="btnrow"><button class="btn" type="button" data-act="goplan" data-ev="' + e.id + '">예정일로</button><button class="btn quiet" type="button" data-act="refresh">집계 새로고침</button></div>';
     if (sel) h += '<div class="dayresp"><h4>' + mdK(sel) + '<span>' + (sel === e.date ? '예정일' : '대안 날짜') + '</span></h4>' + rsvpBlock(sel, true) + '</div>';
     else h += '<p class="sub">이 합주는 이미 지났어요.</p>';
@@ -644,10 +669,18 @@ function evPanel(e) {
 }
 
 function renderSchedule() {
-  let h = '<div class="pagehead"><h2 id="h-schedule">일정</h2><p class="lede">정기 합주는 분기마다 한 번, 번개 합주는 투표로 날짜를 정해요. 줄을 누르면 달력이 열려요.</p></div>';
-  h += '<div class="btnrow tight"><button class="btn solid" type="button" data-act="nearest">가장 가까운 합주</button><button class="btn" type="button" data-act="nextreg">다음 정기 합주</button></div>';
+  let h = '<div class="pagehead"><h2 id="h-schedule">일정</h2><p class="lede">정기 합주 날짜와 번개 합주 투표가 여기 모여요. 줄을 누르면 달력이 열려요.</p></div>';
+  const list = [...regular(), ...events().filter(flashOpen)];
+  const flashWait = events().some((e) => e.kind === 'flash' && !flashOpen(e));
+  if (!list.length) {
+    h += '<div class="empty empty-sched"><p class="hand">날짜를 정하는 중이에요</p><p>방장이 합주 날짜를 정하면 여기에 달력이 열리고, 날짜마다 참석 응답을 받을 수 있어요. 그 전에도 곡 탭에서 하고 싶은 곡을 올려 둘 수 있어요.</p>' +
+      '<div class="btnrow"><a class="btn" href="#songs">곡 올리러 가기</a></div></div>';
+    if (flashWait) h += '<p class="note flash-wait"><b>번개 합주</b> 희망일 투표는 투표할 달이 정해지면 열려요.</p>';
+    $('#v-schedule').innerHTML = h;
+    return;
+  }
+  h += '<div class="btnrow tight"><button class="btn solid" type="button" data-act="nearest">가장 가까운 합주</button>' + (nextEvent() ? '<button class="btn" type="button" data-act="nextreg">다음 정기 합주</button>' : '') + '</div>';
   h += '<ul class="evlist">';
-  const list = [...regular(), ...events().filter((e) => e.kind === 'flash')];
   list.forEach((e) => {
     const open = st.ui.open === e.id;
     let lft = '', right = '', sub = '';
@@ -667,6 +700,7 @@ function renderSchedule() {
       (open ? evPanel(e) : '') + '</li>';
   });
   h += '</ul>';
+  if (flashWait) h += '<p class="note flash-wait"><b>번개 합주</b> 희망일 투표는 투표할 달이 정해지면 열려요.</p>';
   $('#v-schedule').innerHTML = h;
 }
 
@@ -685,7 +719,13 @@ function renderLog() {
   const arc = (R().archive || []).slice().sort((a, b) => (a.date < b.date ? 1 : -1));
   const rank = R().ranking || [];
   const g = arc[0];
-  let h = '<div class="pagehead"><h2 id="h-log">기록</h2><p class="lede">지금까지 ' + arc.length + '번 모였어요. 가장 최근 회차는 셋리스트로 붙여 뒀어요.</p></div>';
+  let h = '<div class="pagehead"><h2 id="h-log">기록</h2><p class="lede">' + (arc.length ? '지금까지 ' + arc.length + '번 모였어요. 가장 최근 회차는 셋리스트로 붙여 뒀어요.' : '합주를 마칠 때마다 그날의 셋리스트가 여기 남아요.') + '</p></div>';
+  if (!arc.length) {
+    h += '<figure class="pola pola-empty" aria-label="빈 셋리스트"><div class="pola-ph"><p class="hand">첫 합주를 마치면<br>여기에 셋리스트가 쌓여요</p><ol aria-hidden="true"><li></li><li></li><li></li></ol></div>' +
+      '<figcaption><span class="cap-t">자미로콰이방 첫 합주</span><span class="cap-m">날짜를 정하는 중</span></figcaption></figure>';
+    $('#v-log').innerHTML = h;
+    return;
+  }
   if (g) {
     h += '<figure class="pola" aria-label="' + esc(g.title) + ' 셋리스트"><div class="pola-ph">' +
       (g.songs && g.songs.length ? '<ol>' + g.songs.map((s) => '<li><span class="t">' + esc(s.title) + '</span> <span class="a">' + esc(s.artist) + '</span></li>').join('') + '</ol>' : '<p class="sub">곡 목록이 없는 회차예요.</p>') +
@@ -733,12 +773,12 @@ function renderGigs() {
     const head = '<span class="dt num">' + ymd(g.date) + '</span><span class="tt">' + esc(g.title) + '</span><span class="ct num">' + (q ? hits.length + '/' : '') + g.count + '곡</span>';
     if (!songs.length) { h += '<div class="gig"><div class="gig-row">' + head + '<span class="plus none" aria-hidden="true"></span></div></div>'; return; }
     h += '<details class="gig"' + (q ? ' open' : '') + '><summary class="gig-row">' + head + '<span class="plus" aria-hidden="true"></span></summary>';
-    if (g.partial) h += '<p class="gignote">원래 사이트에 옮겨 둔 ' + songs.length + '곡만 보여요.</p>';
+    if (g.partial) h += '<p class="gignote">기록해 둔 ' + songs.length + '곡만 보여요.</p>';
     h += '<ol class="gigsongs">' + hits.map((s) => '<li><span class="n num">' + s.no + '</span><div><p class="t">' + hl(s.title, q) + '</p>' + (s.artist ? '<p class="a">' + hl(s.artist, q) + '</p>' : '') +
       (s.lineup ? '<p class="lu">' + hl(lineupKo(s.lineup), q) + '</p>' : '') + '<a class="link44 lu-link" href="' + esc(ytSearch((s.artist ? s.artist + ' ' : '') + s.title)) + '" target="_blank" rel="noopener">송폼 듣기</a></div></li>').join('') + '</ol></details>';
   });
   if (q && found) h = '<p class="found"><b>' + esc(raw) + '</b> · <span class="num">' + found + '</span>곡</p>' + h;
-  if (!h) h = '<p class="found"><b>' + esc(raw) + '</b> · <span class="num">0</span>곡</p><p class="sec-note pad">' + esc(josa('"' + raw + '"', '으로/로')) + ' 찾은 곡이 없어요. 곡 목록이 옮겨진 회차(8차, 5차 일부, 쁘띠, 3차)에서만 찾아요.</p>';
+  if (!h) h = '<p class="found"><b>' + esc(raw) + '</b> · <span class="num">0</span>곡</p><p class="sec-note pad">' + esc(josa('"' + raw + '"', '으로/로')) + ' 찾은 곡이 없어요. 곡 목록이 남아 있는 회차에서만 찾아요.</p>';
   box.innerHTML = h;
 }
 
@@ -746,7 +786,7 @@ function renderGigs() {
 
 const THEMES = ['auto', 'light', 'dark'];
 const TNAME = { auto: '자동', light: '낮', dark: '밤' };
-const getTheme = () => { try { return localStorage.getItem('bband-theme') || 'auto'; } catch (e) { return 'auto'; } };
+const getTheme = () => { try { return localStorage.getItem('jamiro-theme') || 'auto'; } catch (e) { return 'auto'; } };
 function applyTheme(t) {
   const root = document.documentElement;
   if (t === 'auto') root.removeAttribute('data-theme'); else root.setAttribute('data-theme', t);
@@ -774,7 +814,9 @@ function adminPanel() {
     '<form id="ntF" class="adform"><h4>달별 공지</h4><div class="field"><label for="ntM">달</label><div class="select"><select id="ntM">' + months.map((m) => '<option value="' + m + '"' + (m === (st.ui.adMonth || todayIso().slice(0, 7)) ? ' selected' : '') + '>' + m.slice(0, 4) + '년 ' + +m.slice(5) + '월</option>').join('') + '</select></div></div>' +
     '<div class="field"><label for="ntT">공지 내용 <small>비우고 저장하면 지워져요</small></label><textarea id="ntT" maxlength="1000">' + esc((R().notices || {})[st.ui.adMonth || todayIso().slice(0, 7)] || '') + '</textarea></div><button class="btn solid" type="submit">공지 저장</button></form>' +
     '<form id="evF" class="adform"><h4>합주 정보</h4><div class="field"><label for="evI">합주</label><div class="select"><select id="evI">' + evs.map((x) => '<option value="' + esc(x.id) + '"' + (x.id === e0.id ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') + '</select></div></div>' +
-    (e0.kind === 'flash' ? '' : '<div class="field"><label for="evD">날짜</label><input id="evD" type="date" value="' + esc(e0.date || '') + '"></div>') +
+    (e0.kind === 'flash'
+      ? '<div class="field"><label for="evVF">투표 시작 달</label><input id="evVF" type="month" value="' + esc(e0.voteFrom || '') + '"></div><div class="field"><label for="evVT">투표 끝 달</label><input id="evVT" type="month" value="' + esc(e0.voteTo || '') + '"></div>'
+      : '<div class="field"><label for="evD">날짜 <small>비우면 날짜를 정하는 중으로 보여요</small></label><input id="evD" type="date" value="' + esc(e0.date || '') + '"></div>') +
     '<div class="field"><label for="evT">시간</label><input id="evT" maxlength="30" value="' + esc(e0.time || '') + '"></div>' +
     '<div class="field"><label for="evP">장소</label><input id="evP" maxlength="40" value="' + esc(e0.place || '') + '"></div>' +
     '<div class="field"><label for="evS">상태</label><input id="evS" maxlength="30" value="' + esc(e0.status || '') + '"></div><button class="btn solid" type="submit">합주 정보 저장</button></form>';
@@ -793,7 +835,7 @@ function renderTail() {
   h += '<div class="foot"><button type="button" class="textbtn" data-act="guide-again">이용 안내 다시 보기</button><button type="button" class="textbtn" data-act="theme" aria-label="화면 테마 바꾸기, 지금은 ' + TNAME[th] + '">화면 ' + TNAME[th] + '</button></div>';
   h += '<div class="signoff"><p class="so-lead">다음 합주에서 만나요.</p>' +
     '<span class="so-logo" role="img" aria-label="VERO MERO"><img src="assets/veromero.png" class="logo-light" width="1600" height="199" alt=""><img src="assets/veromero-dark.png" class="logo-dark" width="1600" height="199" alt=""></span>' +
-    '<p class="so-meta">베로메로가 만든 B급 하드락방 · Since Aug. 2025<br>' + (LIVE ? '모든 입력은 방 공용 시트에 저장돼요.' : '체험 모드 · 입력은 이 기기에만 저장돼요. 데이터는 2026년 12월 16일 기준 원래 사이트에서 옮겼어요.') + '</p></div>';
+    '<p class="so-meta">베로메로가 만든 자미로콰이방<br>' + (LIVE ? '모든 입력은 방 공용 시트에 저장돼요.' : '체험 모드 · 입력은 이 기기에만 저장돼요.') + '</p></div>';
   $('#tail').innerHTML = h;
 
   $('#suggD').addEventListener('toggle', (e) => { st.suggOpen = e.target.open; });
@@ -825,7 +867,7 @@ function renderTail() {
     try {
       const res = await api.send('adminCheck', { key });
       st.adminKey = key;
-      try { sessionStorage.setItem('bband-admin', key); } catch (x) { /* 무시 */ }
+      try { sessionStorage.setItem('jamiro-admin', key); } catch (x) { /* 무시 */ }
       st.adminSugg = (res && res.suggestions) || null;
       st.adOpen = true;
       renderAll();
@@ -848,14 +890,15 @@ function renderTail() {
       e.preventDefault();
       const id = $('#evI').value, ex = evById(id);
       const p = { key: st.adminKey, id, date: $('#evD') ? $('#evD').value : (ex.date || ''), time: $('#evT').value.trim(), place: $('#evP').value.trim(), status: $('#evS').value.trim() };
-      act('setEvent', p, (r) => { const x = r.events.find((y) => y.id === id); if (x) Object.assign(x, { date: p.date, time: p.time, place: p.place, status: p.status }); }, { ok: () => toast(josa(ex.name, '을/를') + ' 저장했어요') });
+      if ($('#evVF')) { p.voteFrom = $('#evVF').value; p.voteTo = $('#evVT').value || p.voteFrom; }
+      act('setEvent', p, (r) => { const x = r.events.find((y) => y.id === id); if (x) { Object.assign(x, { date: p.date, time: p.time, place: p.place, status: p.status }); if ($('#evVF')) Object.assign(x, { voteFrom: p.voteFrom, voteTo: p.voteTo }); } }, { ok: () => toast(josa(ex.name, '을/를') + ' 저장했어요') });
     });
   }
 }
 
 function adminOff() {
   st.adminKey = ''; st.adminSugg = null;
-  try { sessionStorage.removeItem('bband-admin'); } catch (e) { /* 무시 */ }
+  try { sessionStorage.removeItem('jamiro-admin'); } catch (e) { /* 무시 */ }
   renderAll();
 }
 
@@ -929,7 +972,7 @@ document.addEventListener('click', (e) => {
     case 'retry': refresh(true); break;
     case 'nick': askNick(); break;
     case 'guide-ok': prefs.seenGuide = true; st.guideOpen = false; savePrefs(); renderNow(); toast('언제든 맨 아래에서 다시 볼 수 있어요'); break;
-    case 'guide-copy': copyText('[2027 B급 하드락방 이용 안내]\n1. 오른쪽 위에서 닉네임을 한 번 정해요.\n2. 이번 합주 탭에서 참석 응답(갈게요/못 가요/고민 중)을 눌러요.\n3. 곡 탭에서 하고 싶은 곡의 빈자리에 참여해요. 필요한 파트가 다 차면 확정곡이 돼요.\n4. 하고 싶은 곡이 없으면 [곡 올리기]로 올려요.\n' + location.href.split('#')[0], '이용 안내'); break;
+    case 'guide-copy': copyText('[자미로콰이방 합주예약 이용 안내]\n1. 오른쪽 위에서 닉네임을 한 번 정해요.\n2. 합주 날짜가 정해지면 이번 합주 탭에서 참석 응답(갈게요/못 가요/고민 중)을 눌러요.\n3. 곡 탭에서 하고 싶은 곡의 빈자리에 참여해요. 필요한 파트가 다 차면 확정곡이 돼요.\n4. 하고 싶은 곡이 없으면 [곡 올리기]로 올려요.\n' + location.href.split('#')[0], '이용 안내'); break;
     case 'guide-again': prefs.seenGuide = false; st.guideOpen = true; savePrefs(); location.hash = '#now'; renderNow(); window.scrollTo(0, 0); break;
     case 'rsvp': {
       const date = t.dataset.date, v = t.dataset.v;
@@ -943,8 +986,8 @@ document.addEventListener('click', (e) => {
       });
       break;
     }
-    case 'copy-ok': { const ne = nextEvent(); if (ne) copyText(kakaoText(ne.id, true), '확정곡 목록'); break; }
-    case 'copy-all': { const ne = nextEvent(); if (ne) copyText(kakaoText(ne.id, false), '전체 목록'); break; }
+    case 'copy-ok': { const ne = currentEvent(); if (ne) copyText(kakaoText(ne.id, true), '확정곡 목록'); break; }
+    case 'copy-all': { const ne = currentEvent(); if (ne) copyText(kakaoText(ne.id, false), '전체 목록'); break; }
     case 'copy-one': { const s = songById(t.dataset.id); if (s) copyText(s.title + ' - ' + s.artist + '\n' + prettyLink(s.link), '링크'); break; }
     case 'goev': st.ui.ev = t.dataset.ev; st.ui.filter = 'all'; st.ui.who = ''; saveUi(); break;
     case 'filter': st.ui.filter = t.dataset.f; saveUi(); renderSongs(); break;
@@ -983,12 +1026,13 @@ document.addEventListener('click', (e) => {
     }
     case 'vote-copy': {
       const fe = evById(t.dataset.ev), ms = flashMonths(fe);
-      copyText('[2027 B급 하드락방 번개 합주]\n' + ms.map((m) => +m.slice(5) + '월 토요일(' + satsOf(m).map(md).join(', ') + ')').join('\n') + '\n이 중 되는 날에 모두 투표해 주세요. ' + (fe.place || '') + '\n' + location.href.split('#')[0] + '#schedule', '투표 안내');
+      if (!ms.length) { toast('투표할 달이 아직 정해지지 않았어요'); break; }
+      copyText('[자미로콰이방 번개 합주]\n' + ms.map((m) => +m.slice(5) + '월 토요일(' + satsOf(m).map(md).join(', ') + ')').join('\n') + '\n이 중 되는 날에 모두 투표해 주세요. ' + (fe.place || '') + '\n' + location.href.split('#')[0] + '#schedule', '투표 안내');
       break;
     }
     case 'theme': {
       const nx = THEMES[(THEMES.indexOf(getTheme()) + 1) % 3];
-      try { localStorage.setItem('bband-theme', nx); } catch (x) { /* 무시 */ }
+      try { localStorage.setItem('jamiro-theme', nx); } catch (x) { /* 무시 */ }
       applyTheme(nx); renderTail();
       const b = $('[data-act="theme"]'); if (b) b.focus();
       toast('화면 ' + TNAME[nx] + (nx === 'auto' ? ' · 기기 설정을 따라가요' : ''));

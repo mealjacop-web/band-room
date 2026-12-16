@@ -1,4 +1,4 @@
-/* 2027년 B급 하드락방 — 셋리스트 진, VERO MERO 하우스
+/* 자미로콰이방 합주예약 시스템 — 셋리스트 진, VERO MERO 하우스
    크림 종이·먹(#1A1714)·레코드 라벨 오렌지. 민트·머스터드·라벤더는 뜻이 있을 때만:
    확정 = 민트, 한 자리 남음 = 머스터드, 모집 중 = 오렌지, 내 것(내 자리·내 투표) = 라벤더.
    카드 대신 여백. 2px 먹선은 티켓 하나뿐, 나머지 괘선은 1px 연한 선.
@@ -216,6 +216,11 @@ ol, ul { padding: 0; list-style: none; }
 
 .empty { padding: var(--s5) 0 var(--s4); }
 .empty p { margin-bottom: var(--s3); max-width: 32em; }
+.empty.mini { padding: var(--s3) 0 var(--s2); }
+.empty.mini .hand { font-size: 24px; margin-bottom: 4px; }
+.empty-songs, .empty-sched { position: relative; margin-top: var(--s3); padding: var(--s5) var(--s4) var(--s4); border: var(--hair) dashed color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: var(--r); background: var(--card); }
+.empty-songs .hand, .empty-sched .hand { transform: rotate(-1.5deg); transform-origin: left; }
+.flash-wait { padding-left: 12px; border-left: 3px solid var(--mustard); }
 .hand { font-family: var(--hand); font-weight: 700; font-size: 28px; line-height: 1.2; color: var(--accent-ink); }
 
 /* ------------------------------------------------------------ 이번 합주: 티켓 (첫 화면의 주인공) */
@@ -251,6 +256,16 @@ ol, ul { padding: 0; list-style: none; }
 .tk-go { font-size: 13px; line-height: 1.3; color: var(--sub); }
 .tk-go b { display: block; font-size: 15px; color: var(--ink); font-weight: 700; margin-top: 2px; }
 .tk-go b .num { font-size: 21px; font-weight: 600; margin-right: 1px; }
+/* 날짜를 정하는 중인 티켓 */
+.tk-pending { --tk-bg: color-mix(in srgb, var(--mustard) 9%, var(--card)); }
+.tk-tbd { flex-direction: column; align-items: flex-start; gap: 4px; }
+.tk-tbd .num { color: color-mix(in srgb, var(--ink) 28%, transparent); }
+.tk-tbd .num { font-size: 34px; }
+.tk-tbd .tk-wd { white-space: nowrap; font-family: var(--hand); font-size: 21px; line-height: 1.15; color: var(--accent-ink); transform: rotate(-1.5deg); transform-origin: left; }
+.tk-soon { font-family: var(--hand); font-size: 24px; line-height: 1.05; letter-spacing: 0; transform: rotate(-4deg); }
+.rsvp-off { padding: var(--s3) var(--s4); border: var(--hair) dashed var(--line); border-radius: var(--r); }
+.rsvp-off .q { margin-bottom: 4px; }
+.rsvp-off .sec-note { font-size: 14px; }
 
 /* 참석 응답 */
 .rsvp { margin-top: 28px; }
@@ -519,6 +534,10 @@ ol, ul { padding: 0; list-style: none; }
 .pola-ph .t { font-family: var(--serif); font-weight: 700; }
 .pola-ph .a { font-size: 13px; color: var(--sub); }
 .pola figcaption { display: flex; flex-direction: column; margin: var(--s3) 2px 0; }
+.pola-empty .pola-ph { padding: var(--s5) var(--s4) var(--s4); }
+.pola-empty .pola-ph .hand { font-size: 24px; margin-bottom: var(--s3); }
+.pola-empty .pola-ph li { height: 10px; margin: 12px 0; border-bottom: var(--hair) dashed var(--line); }
+.pola-empty .cap-m { font-family: var(--mono); }
 .cap-t { font-family: var(--hand); font-weight: 700; font-size: 28px; line-height: 1.15; }
 .cap-m { font-size: 13px; color: var(--sub); }
 .search { margin-bottom: var(--s2); }

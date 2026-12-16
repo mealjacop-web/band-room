@@ -42,7 +42,7 @@ function newVoterId() {
 
 /** 이 기기에 한 번 만들어 두는 익명 id. 내가 남긴 것만 지울 수 있게 서버가 확인한다. */
 export function getVoter() {
-  const KEY = 'bband-voter';
+  const KEY = 'jamiro-voter';
   try {
     let v = localStorage.getItem(KEY);
     if (!v) {
@@ -55,80 +55,44 @@ export function getVoter() {
   }
 }
 
+/* ==================================================================
+ *  ★ 일정(합주 날짜)은 여기 한 곳에서만 정해요 — 체험 모드용 ★
+ *  (실제 서버를 연결하면 구글 시트 events 탭이 같은 역할을 해요)
+ *
+ *  정기 합주 한 줄:
+ *    { id: 'r1', kind: 'regular', name: '정기 1회', season: '1분기',
+ *      date: '2027-03-20',            ← 'YYYY-MM-DD'. 비우면 "날짜를 정하는 중"
+ *      time: '15:00~18:00', place: '합주실 이름', status: '곡 모으는 중' }
+ *  번개 합주 한 줄 (토요일 희망일 투표):
+ *    { id: 'flash', kind: 'flash', name: '번개 합주', season: '미니 합주',
+ *      date: '', voteFrom: '2027-01', voteTo: '2027-02',   ← 'YYYY-MM'. 비우면 투표가 숨겨져요
+ *      time: '', place: '장소 조율 중', status: '희망일 투표 중' }
+ *
+ *  id 는 한 번 정하면 바꾸지 마세요 (곡이 id 로 합주에 붙어요).
+ *  날짜가 없는 정기 합주 한 줄은 "다음 합주"로 쓰여서, 날짜가 오기 전에도 곡을 모을 수 있어요.
+ * ================================================================== */
+export const EVENTS = [
+  { id: 'r1', kind: 'regular', name: '다음 합주', season: '', date: '2027-01-29', time: '', place: '', status: '곡 모으는 중' },
+  { id: 'flash', kind: 'flash', name: '번개 합주', season: '미니 합주', date: '', time: '', place: '장소 조율 중', status: '희망일 투표 준비 중', voteFrom: '', voteTo: '' },
+];
+
 /* ------------------------------------------------------------------ 시드 데이터
- * 원래 사이트에서 옮긴 실제 데이터 (2026-12-16 기준). Code.gs setup() 과 같은 내용.
+ * 새 방이라 비어서 시작해요. Code.gs setup() 과 같은 내용.
  */
 function seed() {
-  const t0 = Date.parse('2026-12-01T12:00:00+09:00');
-  const song = (id, i, title, artist, by, need, slots) => ({
-    id, eventId: 'r1', title, artist, link: ytSearch(artist + ' ' + title), by, voter: '',
-    need, createdAt: new Date(t0 + i * 3600e3).toISOString(),
-    slots: Object.fromEntries(Object.entries(slots).map(([p, name]) => [p, { name, transferable: false, voter: '' }])),
-  });
-  const all = ['V', 'G1', 'G2', 'B', 'D', 'K'];
   return {
-    settings: { goal: 6, since: '2025-08', rankingNote: '지난 합주 60곡 기준' },
-    events: [
-      { id: 'r1', kind: 'regular', name: '정기 1회', season: '1분기 · 봄', date: '2027-03-20', time: '시간 미정', place: '어쿠스틱블루(잠정)', status: '곡 모으는 중' },
-      { id: 'r2', kind: 'regular', name: '정기 2회', season: '2분기', date: '2027-06-12', time: '시간 미정', place: '장소 미정', status: '미정' },
-      { id: 'r3', kind: 'regular', name: '정기 3회', season: '3분기', date: '2027-09-04', time: '시간 미정', place: '장소 미정', status: '미정' },
-      { id: 'r4', kind: 'regular', name: '정기 4회', season: '4분기', date: '2027-11-13', time: '시간 미정', place: '장소 미정', status: '미정' },
-      { id: 'flash', kind: 'flash', name: '번개 합주', season: '미니 합주', date: '', time: '', place: '장소 조율 중', status: '희망일 투표 중', voteFrom: '2027-01', voteTo: '2027-02' },
-    ],
-    songs: [
-      song('s1', 0, '알루미늄', '브로큰발렌타인', '지미', all, { V: 'James', B: '지미' }),
-      song('s2', 1, 'Smoke on the Water', 'Deep Purple', '랑랑', all, { V: 'James', G2: '제임스2', D: '랑랑' }),
-      song('s3', 2, 'Two Minutes to Midnight', 'Iron Maiden', 'James', ['V', 'G1', 'G2', 'B', 'D'], { G1: 'James' }),
-    ],
-    attendance: [
-      { date: '2027-03-20', name: '메가투스', status: 'go', voter: '' },
-      { date: '2027-03-20', name: '헤이', status: 'go', voter: '' },
-    ],
+    settings: { goal: 6, since: '', rankingNote: '' },
+    events: EVENTS.map((e) => ({ ...e })),
+    songs: [],
+    attendance: [],
     votes: [],
     notices: {},
     suggestions: [],
-    archive: SEED_ARCHIVE.map((g) => ({ ...g, songs: (g.songs || []).map((s, i) => ({ no: i + 1, title: s[0], artist: s[1] || '', lineup: s[2] || '' })) })),
-    ranking: SEED_RANK.map(([name, count]) => ({ name, count })),
-    updatedAt: new Date(t0).toISOString(),
+    archive: [],
+    ranking: [],
+    updatedAt: new Date().toISOString(),
   };
 }
-
-const SEED_ARCHIVE = [
-  { id: 'g8', date: '2026-12-05', title: '8차 정기 합주', meta: '15:00~18:00 · 어쿠스틱블루', count: 11, partial: false, songs: [
-    ['Wake Me Up When September Ends', 'Green Day', 'V 나무 · 기타1 한솥 · 기타2 채페리 · B 베로 · D 레니 · K 워니(양보 가능)'],
-    ['불꽃처럼', '이선희 (구수경 커버)', 'V 동동 · 기타1 랜디김 · B 베로 · D 겐또 · K 워니'],
-    ['Panic Station', 'Muse', 'V 뮬 · 기타1 랜디김 · B 베로 · D 철철 · K 워니'],
-    ['Hysteria', 'Muse', 'V 므스, 고고 · 기타1 플러쉬 · B 베로 · D J코드 · K 워니(양보 가능)'],
-    ['With or Without You', 'U2', 'V 므스 · 기타1 한솥 · 기타2 랜디김 · B 베로 · D J코드 · K 워니'],
-    ['Storytime', 'Nightwish', 'V 동동, Hey · 기타1 랜디김 · B 물병자리 · D RacerX · K 워니'],
-    ['Welcome to the Black Parade', 'My Chemical Romance', 'V 메가투스 · 기타1 한솥 · 기타2 채페리 · B 베로 · D J코드 · K 워니'],
-    ['Welcome to the Jungle', "Guns N' Roses", 'V Hey · 기타1 랜디김 · 기타2 James · B 베로 · D 철철'],
-    ['Night Train', "Guns N' Roses", 'V 나무 · 기타1 랜디김 · 기타2 채페리 · B 물병자리 · D 철철'],
-    ['She Sells Sanctuary', 'The Cult', 'V 고고 · 기타1 한솥 · B 시락 · D 레니 (기타2 있으면 좋음)'],
-    ['Champagne Supernova', '백예린 (E키)', 'V 뮬 · 기타1 한솥 · 기타2 랜디김 · B 시락 · D 철철'],
-  ] },
-  { id: 'g7', date: '2026-10-03', title: '7차 정기 합주', meta: '', count: 6, partial: false },
-  { id: 'g6', date: '2026-07-04', title: '6차 정기 합주', meta: '', count: 12, partial: false },
-  { id: 'g5', date: '2026-04-25', title: '5차 · 8090 연합 합주', meta: '', count: 15, partial: true, songs: [
-    ["Don't Look Back In Anger", 'Oasis', 'V 나무 · 기타1 채페리 · 기타2 랜디김 · B 클락 · D 여유 · K 워니'],
-    ['Soldier of Fortune', 'Deep Purple'], ['거리에 서서', '제니스'], ['나는 외로움 그댄 그리움', '뷰렛'],
-    ["I Love Rock n Roll", 'Joan Jett'], ['칼', 'YB'], ['Fight', 'The dirty youth'], ['Crazy', 'Aerosmith'],
-    ['Nightmare', 'Avenged Sevenfold'], ['얘기할 수 없어요', '사랑과 평화'], ['Steelbound', ''], ['Barracuda', 'Adrenaline Mob'],
-  ] },
-  { id: 'g4', date: '2026-03-14', title: '4차 정기 합주', meta: '', count: 12, partial: false },
-  { id: 'gp', date: '2026-02-07', title: '쁘띠 합주', meta: '', count: 6, partial: false, songs: [
-    ["Nobody's Wife", 'Anouk'], ['사건의 지평선', '윤하'], ['Wasted Time', 'Skid Row'], ['Trash', 'Suede'], ['Creep', 'Radiohead'], ['I Will Survive', 'Demi Lovato'],
-  ] },
-  { id: 'g3', date: '2025-12-13', title: '3차 정기 합주', meta: '', count: 10, partial: false, songs: [
-    ['Bullet With Butterfly Wings', 'Smashing Pumpkins'], ['To Hell With the Devil', 'Stryper'], ['High Enough', 'Damn Yankees'],
-    ['Smells Like Teen Spirit', 'Nirvana'], ["Don't Look Back", 'Boston'], ['Gravity', 'John Mayer'], ['Colors', 'Black Pumas'],
-    ['Armed and Ready', 'MSG'], ['Home Sweet Home', 'Mötley Crüe'], ["She's Gone", 'Steelheart'],
-  ] },
-  { id: 'g2', date: '2025-09-27', title: '2차 정기 합주', meta: '', count: 9, partial: false },
-  { id: 'g1', date: '2025-08-22', title: '1차 정기 합주', meta: '', count: 11, partial: false },
-];
-
-const SEED_RANK = [['워니', 32], ['지미', 23], ['채페리', 21], ['랜디김', 18], ['레미', 14], ['헝그리', 14], ['김스타', 12], ['동동', 10], ['클락', 10], ['그린', 9], ['나무', 9], ['James', 9]];
 
 /* ------------------------------------------------------------------ 규칙 (Code.gs 와 같다) */
 
@@ -263,7 +227,7 @@ function reduce(store, b) {
 
 /* ------------------------------------------------------------------ 어댑터 */
 
-const DEMO_KEY = 'bband-demo-room-v2';
+const DEMO_KEY = 'jamiro-demo-room-v1';
 
 function createDemo(voter) {
   let mem = null;
@@ -271,6 +235,7 @@ function createDemo(voter) {
     if (mem) return mem;
     try { mem = JSON.parse(localStorage.getItem(DEMO_KEY)); } catch (e) { mem = null; }
     if (!mem || !Array.isArray(mem.songs)) mem = seed();
+    mem.events = EVENTS.map((e) => ({ ...e })); // 일정은 늘 위 EVENTS 를 따른다
     return mem;
   };
   const write = (s) => {

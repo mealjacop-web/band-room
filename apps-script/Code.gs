@@ -1,17 +1,18 @@
 /**
- * 2027년 B급 하드락방 — 구글 시트 서버 (Google Apps Script 웹 앱)
+ * 자미로콰이방 합주예약 시스템 — 구글 시트 서버 (Google Apps Script 웹 앱)
  *
  * 읽기  GET  ?action=room&voter=…            → { ok:true, room }
  * 쓰기  POST body(JSON 문자열) { action, … }  → { ok:true, room } 또는 { ok:false, error, message }
  *
  * 관리자 비밀번호는 코드에 두지 않는다: 프로젝트 설정 → 스크립트 속성 → ADMIN_KEY
- * 처음 한 번 setup() 을 실행하면 탭과 머리글을 만들고 원래 사이트 데이터를 채운다.
+ * 처음 한 번 setup() 을 실행하면 탭과 머리글을 만든다. 새 방이라 데이터는 비어서 시작한다.
+ * 합주 날짜는 events 탭의 date(YYYY-MM-DD), 번개 투표 달은 flash 줄의 voteFrom/voteTo(YYYY-MM).
  */
 
 var TZ = 'Asia/Seoul';
 var PARTS = ['V', 'G1', 'G2', 'B', 'D', 'K'];
 var LIM = { name: 12, title: 80, artist: 60, link: 300, text: 1000, place: 40, time: 30, status: 30 };
-var CACHE_KEY = 'room_v1';
+var CACHE_KEY = 'jamiro_room_v1';
 
 var TABS = {
   events:      ['id', 'kind', 'name', 'season', 'date', 'time', 'place', 'status', 'voteFrom', 'voteTo'],
@@ -195,8 +196,14 @@ function dispatch_(b, voter) {
       var ev = find_(readTab_('events'), function (r) { return r.id === String(b.id || ''); });
       if (!ev) throw fail_('not_found');
       var nd = clean_(b.date, 10);
-      if (ev.kind !== 'flash' && !isDate_(nd)) throw fail_('invalid', '날짜를 확인해 주세요');
+      if (ev.kind !== 'flash' && nd && !isDate_(nd)) throw fail_('invalid', '날짜를 확인해 주세요'); // 비우면 '날짜를 정하는 중'
       ev.date = ev.kind === 'flash' ? ev.date : nd;
+      if (ev.kind === 'flash' && b.voteFrom != null) {
+        var vf = clean_(b.voteFrom, 7), vt = clean_(b.voteTo, 7) || vf;
+        var okM = function (m) { return !m || /^\d{4}-(0[1-9]|1[0-2])$/.test(m); };
+        if (!okM(vf) || !okM(vt) || (vf && vt < vf)) throw fail_('invalid', '투표 달을 확인해 주세요');
+        ev.voteFrom = vf; ev.voteTo = vf ? vt : '';
+      }
       ev.time = clean_(b.time, LIM.time);
       ev.place = clean_(b.place, LIM.place);
       ev.status = clean_(b.status, LIM.status);
@@ -388,79 +395,18 @@ function setup() {
     seeded.push(name + ' ' + rows.length + '줄');
   }
 
-  var t0 = new Date('2026-12-01T03:00:00Z').getTime();
-  var at = function (i) { return new Date(t0 + i * 3600e3).toISOString(); };
-  var yt = function (q) { return 'https://www.youtube.com/results?search_query=' + encodeURIComponent(q); };
-
+  // 새 방: 곡·파트·출석·투표·공지·기록·순위는 비워 둔다.
   seedTab('settings', [
-    { key: 'goal', value: '6' },
-    { key: 'since', value: '2025-08' },
-    { key: 'rankingNote', value: '지난 합주 60곡 기준' }
+    { key: 'goal', value: '6' }
   ]);
+  // ★ 합주 날짜는 이 탭에서 정해요 ★
+  //   정기: date 에 'YYYY-MM-DD' (비우면 화면에 '날짜를 정하는 중이에요')
+  //   번개: voteFrom / voteTo 에 'YYYY-MM' (비우면 투표가 숨겨져요)
+  //   id 는 바꾸지 마세요. 정기 합주를 더 하려면 r2, r3 … 줄을 더해요.
   seedTab('events', [
-    { id: 'r1', kind: 'regular', name: '정기 1회', season: '1분기 · 봄', date: '2027-03-20', time: '시간 미정', place: '어쿠스틱블루(잠정)', status: '곡 모으는 중' },
-    { id: 'r2', kind: 'regular', name: '정기 2회', season: '2분기', date: '2027-06-12', time: '시간 미정', place: '장소 미정', status: '미정' },
-    { id: 'r3', kind: 'regular', name: '정기 3회', season: '3분기', date: '2027-09-04', time: '시간 미정', place: '장소 미정', status: '미정' },
-    { id: 'r4', kind: 'regular', name: '정기 4회', season: '4분기', date: '2027-11-13', time: '시간 미정', place: '장소 미정', status: '미정' },
-    { id: 'flash', kind: 'flash', name: '번개 합주', season: '미니 합주', date: '', time: '', place: '장소 조율 중', status: '희망일 투표 중', voteFrom: '2027-01', voteTo: '2027-02' }
+    { id: 'r1', kind: 'regular', name: '다음 합주', season: '', date: '2027-01-29', time: '', place: '', status: '곡 모으는 중', voteFrom: '', voteTo: '' },
+    { id: 'flash', kind: 'flash', name: '번개 합주', season: '미니 합주', date: '', time: '', place: '장소 조율 중', status: '희망일 투표 준비 중', voteFrom: '', voteTo: '' }
   ]);
-  seedTab('songs', [
-    { id: 's1', eventId: 'r1', title: '알루미늄', artist: '브로큰발렌타인', link: yt('브로큰발렌타인 알루미늄'), need: 'V,G1,G2,B,D,K', by: '지미', voter: '', createdAt: at(0) },
-    { id: 's2', eventId: 'r1', title: 'Smoke on the Water', artist: 'Deep Purple', link: yt('Deep Purple Smoke on the Water'), need: 'V,G1,G2,B,D,K', by: '랑랑', voter: '', createdAt: at(1) },
-    { id: 's3', eventId: 'r1', title: 'Two Minutes to Midnight', artist: 'Iron Maiden', link: yt('Iron Maiden Two Minutes to Midnight'), need: 'V,G1,G2,B,D', by: 'James', voter: '', createdAt: at(2) }
-  ]);
-  var slot = function (songId, part, name) { return { songId: songId, part: part, name: name, transferable: 'FALSE', voter: '', createdAt: at(3) }; };
-  seedTab('slots', [
-    slot('s1', 'V', 'James'), slot('s1', 'B', '지미'),
-    slot('s2', 'V', 'James'), slot('s2', 'G2', '제임스2'), slot('s2', 'D', '랑랑'),
-    slot('s3', 'G1', 'James')
-  ]);
-  seedTab('attendance', [
-    { date: '2027-03-20', name: '메가투스', status: 'go', voter: '', updatedAt: at(4) },
-    { date: '2027-03-20', name: '헤이', status: 'go', voter: '', updatedAt: at(4) }
-  ]);
-
-  var A = [];
-  function gig(id, date, title, meta, count, partial, songs) {
-    if (!songs || !songs.length) { A.push({ gigId: id, date: date, title: title, meta: meta, count: count, partial: partial ? 'TRUE' : 'FALSE', no: '', songTitle: '', artist: '', lineup: '' }); return; }
-    songs.forEach(function (s, i) { A.push({ gigId: id, date: date, title: title, meta: meta, count: count, partial: partial ? 'TRUE' : 'FALSE', no: i + 1, songTitle: s[0], artist: s[1] || '', lineup: s[2] || '' }); });
-  }
-  gig('g8', '2026-12-05', '8차 정기 합주', '15:00~18:00 · 어쿠스틱블루', 11, false, [
-    ['Wake Me Up When September Ends', 'Green Day', 'V 나무 · 기타1 한솥 · 기타2 채페리 · B 베로 · D 레니 · K 워니(양보 가능)'],
-    ['불꽃처럼', '이선희 (구수경 커버)', 'V 동동 · 기타1 랜디김 · B 베로 · D 겐또 · K 워니'],
-    ['Panic Station', 'Muse', 'V 뮬 · 기타1 랜디김 · B 베로 · D 철철 · K 워니'],
-    ['Hysteria', 'Muse', 'V 므스, 고고 · 기타1 플러쉬 · B 베로 · D J코드 · K 워니(양보 가능)'],
-    ['With or Without You', 'U2', 'V 므스 · 기타1 한솥 · 기타2 랜디김 · B 베로 · D J코드 · K 워니'],
-    ['Storytime', 'Nightwish', 'V 동동, Hey · 기타1 랜디김 · B 물병자리 · D RacerX · K 워니'],
-    ['Welcome to the Black Parade', 'My Chemical Romance', 'V 메가투스 · 기타1 한솥 · 기타2 채페리 · B 베로 · D J코드 · K 워니'],
-    ['Welcome to the Jungle', "Guns N' Roses", 'V Hey · 기타1 랜디김 · 기타2 James · B 베로 · D 철철'],
-    ['Night Train', "Guns N' Roses", 'V 나무 · 기타1 랜디김 · 기타2 채페리 · B 물병자리 · D 철철'],
-    ['She Sells Sanctuary', 'The Cult', 'V 고고 · 기타1 한솥 · B 시락 · D 레니 (기타2 있으면 좋음)'],
-    ['Champagne Supernova', '백예린 (E키)', 'V 뮬 · 기타1 한솥 · 기타2 랜디김 · B 시락 · D 철철']
-  ]);
-  gig('g7', '2026-10-03', '7차 정기 합주', '', 6, false);
-  gig('g6', '2026-07-04', '6차 정기 합주', '', 12, false);
-  gig('g5', '2026-04-25', '5차 · 8090 연합 합주', '', 15, true, [
-    ["Don't Look Back In Anger", 'Oasis', 'V 나무 · 기타1 채페리 · 기타2 랜디김 · B 클락 · D 여유 · K 워니'],
-    ['Soldier of Fortune', 'Deep Purple'], ['거리에 서서', '제니스'], ['나는 외로움 그댄 그리움', '뷰렛'],
-    ['I Love Rock n Roll', 'Joan Jett'], ['칼', 'YB'], ['Fight', 'The dirty youth'], ['Crazy', 'Aerosmith'],
-    ['Nightmare', 'Avenged Sevenfold'], ['얘기할 수 없어요', '사랑과 평화'], ['Steelbound', ''], ['Barracuda', 'Adrenaline Mob']
-  ]);
-  gig('g4', '2026-03-14', '4차 정기 합주', '', 12, false);
-  gig('gp', '2026-02-07', '쁘띠 합주', '', 6, false, [
-    ["Nobody's Wife", 'Anouk'], ['사건의 지평선', '윤하'], ['Wasted Time', 'Skid Row'], ['Trash', 'Suede'], ['Creep', 'Radiohead'], ['I Will Survive', 'Demi Lovato']
-  ]);
-  gig('g3', '2025-12-13', '3차 정기 합주', '', 10, false, [
-    ['Bullet With Butterfly Wings', 'Smashing Pumpkins'], ['To Hell With the Devil', 'Stryper'], ['High Enough', 'Damn Yankees'],
-    ['Smells Like Teen Spirit', 'Nirvana'], ["Don't Look Back", 'Boston'], ['Gravity', 'John Mayer'], ['Colors', 'Black Pumas'],
-    ['Armed and Ready', 'MSG'], ['Home Sweet Home', 'Mötley Crüe'], ["She's Gone", 'Steelheart']
-  ]);
-  gig('g2', '2025-09-27', '2차 정기 합주', '', 9, false);
-  gig('g1', '2025-08-22', '1차 정기 합주', '', 11, false);
-  seedTab('archive', A);
-
-  seedTab('ranking', [['워니', 32], ['지미', 23], ['채페리', 21], ['랜디김', 18], ['레미', 14], ['헝그리', 14], ['김스타', 12], ['동동', 10], ['클락', 10], ['그린', 9], ['나무', 9], ['James', 9]]
-    .map(function (r) { return { name: r[0], count: r[1] }; }));
 
   CacheService.getScriptCache().remove(CACHE_KEY);
   var hasKey = !!PropertiesService.getScriptProperties().getProperty('ADMIN_KEY');
