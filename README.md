@@ -17,7 +17,6 @@ js/api.js           데이터 어댑터 (체험 모드 / 구글 시트)
 js/app.js           화면과 동작
 assets/             로고, 파비콘, 공유 이미지
 apps-script/        구글 시트 서버 (Code.gs + 설치 안내)
-docs/shots/         화면 캡처
 ```
 
 빌드 과정이 없어요. 파일 그대로 올리면 돼요.
