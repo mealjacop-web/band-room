@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <title>자미로콰이방 합주예약 시스템</title>
-<meta name="claude:search" content="자미로콰이방 합주예약 시스템. 자미로콰이 커버 밴드방의 합주 예약 앱으로, 합주 날짜에 참석 응답을 하고, 곡마다 보컬·기타·베이스·드럼·키보드 빈 파트에 참여하고, 번개 합주 희망일에 투표하고, 지난 합주 셋리스트를 본다. 따뜻한 종이색 바탕에 티켓 모양 일정 카드와 오려 붙인 글자 로고, 주황·머스터드 포인트. 밴드 합주 예약, 셋리스트, 합주실 일정표.">
+<meta name="claude:search" content="자미로콰이방 합주예약 시스템. VERO MERO가 만든 밴드 합주 예약 앱. 합주방이 레코드 선반의 LP 판으로 꽂혀 있고, 방에 들어가면 다음 합주가 신보 발매처럼 큰 날짜와 참석 응답으로 보인다. 곡은 크레이트 속 LP를 넘기듯 고르고, 판을 뒤집으면 보컬·기타·베이스·드럼·키보드 파트가 B면 트랙리스트로 나와 빈자리에 이름을 적는다. 따뜻한 종이색, 필름 그레인, 오려 붙인 글자 로고.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="자미로콰이 커버 밴드방의 합주예약 시스템. 합주 참석 응답, 곡 파트 참여, 정기·번개 합주 일정, 지난 합주 기록까지 한곳에서.">
+<meta name="description" content="자미로콰이 커버 밴드방의 합주예약 시스템. 합주방 판을 꺼내 참석 응답하고, 곡 판을 뒤집어 빈 파트에 이름을 적어요.">
 <meta name="apple-mobile-web-app-title" content="자미로콰이방">
 <meta name="application-name" content="자미로콰이방">
 <meta name="color-scheme" content="light dark">
@@ -17,7 +17,7 @@
 <meta property="og:locale" content="ko_KR">
 <meta property="og:site_name" content="VERO MERO · 자미로콰이방">
 <meta property="og:title" content="자미로콰이방 합주예약 시스템">
-<meta property="og:description" content="자미로콰이 커버 밴드방. 하고 싶은 곡을 올리고 빈 파트에 참여하고, 합주 날짜에 참석 응답해요.">
+<meta property="og:description" content="자미로콰이 커버 밴드방. 하고 싶은 곡을 크레이트에 넣고, 판을 뒤집어 빈 파트에 이름을 적어요.">
 <meta property="og:image" content="https://mealjacop-web.github.io/band-room/assets/og.png">
 <meta property="og:url" content="https://mealjacop-web.github.io/band-room/">
 <meta property="og:image:width" content="1200">
@@ -38,43 +38,33 @@
   try { var t = localStorage.getItem('jamiro-theme'); if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); } catch (e) {}
 </script>
 </head>
-<body>
+<body data-view="boot">
 <a class="skip" href="#main">본문으로 건너뛰기</a>
 
-<header class="mast">
-  <div class="wrap mast-in">
-    <a class="brand" href="#now" aria-label="자미로콰이방 합주예약 시스템, 이번 합주로">
-      <img class="logo logo-light" src="assets/lockup.svg" width="110" height="40" alt="자미로콰이방">
-      <img class="logo logo-dark" src="assets/lockup-dark.svg" width="110" height="40" alt="" aria-hidden="true">
-    </a>
-    <nav class="tabs" aria-label="주요 메뉴">
-      <a href="#now" data-t="now">이번 합주</a>
-      <a href="#songs" data-t="songs">곡</a>
-      <a href="#schedule" data-t="schedule">일정</a>
-      <a href="#log" data-t="log">기록</a>
-    </nav>
-    <button class="nick" id="nickBtn" type="button">닉네임 정하기</button>
-    <span class="house" role="img" aria-label="VERO MERO">
-      <img class="logo-light" src="assets/veromero.png" width="1600" height="199" alt="">
-      <img class="logo-dark" src="assets/veromero-dark.png" width="1600" height="199" alt="">
-    </span>
-  </div>
-  <div class="wrap roomline" id="roomline" hidden></div>
-</header>
+<header class="bar" id="bar"></header>
 
-<div class="wrap">
+<div class="wrap notes">
   <p class="modeline" id="modeline" hidden></p>
   <div class="netbar" id="netbar" role="status" hidden></div>
 </div>
 
-<main class="wrap" id="main" tabindex="-1">
-  <section class="page" id="v-rooms" aria-labelledby="h-rooms"></section>
-  <section class="page" id="v-now" aria-labelledby="h-now"></section>
-  <section class="page" id="v-songs" aria-labelledby="h-songs"></section>
-  <section class="page" id="v-schedule" aria-labelledby="h-schedule"></section>
-  <section class="page" id="v-log" aria-labelledby="h-log"></section>
-  <footer class="tail" id="tail"></footer>
+<main id="main" tabindex="-1">
+  <section class="view" id="shelf" aria-labelledby="h-shelf" hidden></section>
+  <section class="view" id="room" aria-labelledby="h-release" hidden></section>
 </main>
+
+<!-- 방 안에서만 보이는 턴테이블 조작부: 선반 · 앞면 · 목차 -->
+<nav class="deck" id="deck" aria-label="합주방 조작" hidden>
+  <button type="button" class="deck-b" data-act="go-shelf"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16M8.5 4v16M13 6.5l3.6 13.2M3 20.5h18"/></svg><span>선반</span></button>
+  <button type="button" class="deck-platter" data-act="go-front" aria-label="맨 위 앞면으로">
+    <span class="platter" aria-hidden="true"><i class="pl-label"></i></span>
+  </button>
+  <button type="button" class="deck-b" data-act="index"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M4 12h10M4 18h7M19 4v11.5"/><circle cx="17" cy="17.5" r="2.5"/></svg><span>목차</span></button>
+</nav>
+
+<div class="bs-scrim" id="bsWrap" hidden>
+  <div class="bside" id="bside" role="dialog" aria-modal="true" aria-labelledby="bsTitle"></div>
+</div>
 
 <div class="scrim" id="scrim" hidden>
   <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle"></div>
