@@ -20,6 +20,10 @@
  *    api.currentRoom = 'id'   지금 방 정하기 (null 이면 지우기). 읽으면 지금 방 id 또는 ''.
  *    api.load()               → 지금 방 데이터 (예전과 같은 모양). api.info 에 방 이름·색.
  *    api.send(action, body)   → { room, info } (방 관리는 { rooms, info })
+ *
+ *  LP 꾸미기(판 커버 사진): api.send('setCover', { target:'room'|'song', songId?, image?, meta, remove?, key? })
+ *    서버: 사진은 구글 드라이브, 화면에는 cover:{ url, meta } (info.cover · rooms[].cover · songs[].cover)
+ *    체험 모드: 600px 로 줄인 사진(data URL)을 이 기기 localStorage 에. 공간이 모자라면 error:'quota'.
  */
 
 export const PARTS = ['V', 'G1', 'G2', 'B', 'D', 'K'];
@@ -27,6 +31,31 @@ export const PART_NAME = { V: '보컬', G1: '기타1', G2: '기타2', B: '베이
 /* 합주방 색은 브랜드 네 가지 중 하나 */
 export const ROOM_COLORS = { orange: '#E4512B', mustard: '#D9A43A', mint: '#74BFA6', lavender: '#8E7CC3' };
 export const DEFAULT_ROOM = 'jamiro';
+/* LP 꾸미기: 필름 · 스티커 (Code.gs 와 같다) */
+export const COVER_FILTERS = ['none', 'warm', 'faded', 'mono', 'sun'];
+export const COVER_STICKERS = ['dot', 'bside', 'tape', 'live', 'star'];
+const DEMO_COVER_MAX = 340000; // data URL 글자 수 (≈ 250KB)
+
+/** 커버 꾸밈 정보 정리 (Code.gs normCoverMeta_ 와 같다) */
+export function normCoverMeta(m) {
+  if (typeof m === 'string') { try { m = JSON.parse(m); } catch (e) { m = null; } }
+  m = m && typeof m === 'object' ? m : {};
+  const num = (v, lo, hi, d) => { v = Number(v); return isFinite(v) ? Math.max(lo, Math.min(hi, Math.round(v * 10) / 10)) : d; };
+  const seen = {};
+  const stickers = (Array.isArray(m.stickers) ? m.stickers : []).filter((x) => {
+    if (!x || !COVER_STICKERS.includes(String(x.k)) || seen[x.k]) return false;
+    seen[x.k] = true;
+    return true;
+  }).slice(0, 3).map((x) => ({ k: String(x.k), x: num(x.x, 0, 100, 50), y: num(x.y, 0, 100, 50), r: num(x.r, -45, 45, 0) }));
+  return {
+    filter: COVER_FILTERS.includes(String(m.filter)) ? String(m.filter) : 'none',
+    title: m.title !== false,
+    pos: m.pos === 'bottom' ? 'bottom' : 'top',
+    ink: m.ink === 'ink' ? 'ink' : 'paper',
+    stickers,
+  };
+}
+const coverOut = (c) => (c && c.url ? { url: c.url, meta: normCoverMeta(c.meta) } : null);
 /* 체험 모드 첫 방 (Code.gs setup() 의 rooms 첫 줄과 같다) */
 export const ROOMS = [
   { id: 'jamiro', name: '자미로콰이방', subtitle: '자미로콰이 커버 밴드방', color: 'orange', order: 1, active: true },
@@ -137,6 +166,7 @@ export function sanitize(store, voter) {
       id: s.id, eventId: s.eventId, title: s.title, artist: s.artist, link: s.link, by: s.by,
       need: s.need.slice(), createdAt: s.createdAt, mine: me(s.voter),
       slots: Object.fromEntries(Object.entries(s.slots).map(([p, x]) => [p, { name: x.name, transferable: !!x.transferable, mine: me(x.voter) }])),
+      cover: coverOut(s.cover),
     })),
     attendance: store.attendance.map((a) => ({ date: a.date, name: a.name, status: a.status, mine: me(a.voter) })),
     votes: store.votes.map((v) => ({ date: v.date, name: v.name, mine: me(v.voter) })),
@@ -255,7 +285,7 @@ function normColor(v) {
 }
 function roomInfo(r) {
   const color = normColor(r.color) || 'orange';
-  return { id: r.id, name: r.name || r.id, subtitle: r.subtitle || '', color, colorHex: ROOM_COLORS[color], order: Number(r.order) || 0 };
+  return { id: r.id, name: r.name || r.id, subtitle: r.subtitle || '', color, colorHex: ROOM_COLORS[color], order: Number(r.order) || 0, cover: coverOut(r.cover) };
 }
 const byOrder = (a, b) => (Number(a.order) || 0) - (Number(b.order) || 0) || (a.name < b.name ? -1 : 1);
 
@@ -325,9 +355,13 @@ function createDemo(voter) {
     mem.data[DEFAULT_ROOM].events = EVENTS.map((e) => ({ ...e })); // 첫 방 일정은 늘 위 EVENTS 를 따른다
     return mem;
   };
-  const write = (db) => {
+  const write = (db, strict) => {
+    try { localStorage.setItem(DEMO_KEY, JSON.stringify(db)); } catch (e) {
+      if (strict) return false; // 사진처럼 큰 것: 저장 못 하면 되돌린다
+      /* 저장 공간 없음: 메모리로만 */
+    }
     mem = db;
-    try { localStorage.setItem(DEMO_KEY, JSON.stringify(db)); } catch (e) { /* 저장 공간 없음: 메모리로만 */ }
+    return true;
   };
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const roomOf = (db, id) => {
@@ -360,6 +394,30 @@ function createDemo(voter) {
       }
       const r = roomOf(db, room);
       const store = db.data[r.id];
+      if (action === 'setCover') {
+        // 체험 모드: 방 커버는 이 기기 누구나, 곡 커버는 올린 사람만
+        let obj = r;
+        if (payload.target === 'song') {
+          obj = store.songs.find((x) => x.id === payload.songId);
+          if (!obj) fail('not_found');
+          if (!(voter && obj.voter === voter)) fail('not_owner');
+        }
+        if (payload.remove) delete obj.cover;
+        else {
+          let url = obj.cover && obj.cover.url;
+          if (payload.image) {
+            const img = String(payload.image);
+            if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(img)) fail('bad_image');
+            if (img.length > DEMO_COVER_MAX) fail('too_big');
+            url = img;
+          }
+          if (!url) fail('invalid', '사진을 골라 주세요');
+          obj.cover = { url, meta: normCoverMeta(payload.meta) };
+        }
+        store.updatedAt = new Date().toISOString();
+        if (!write(db, true)) fail('quota');
+        return { room: sanitize(store, voter), info: roomInfo(r) };
+      }
       reduce(store, { ...payload, action, voter });
       store.updatedAt = new Date().toISOString();
       write(db);
@@ -368,9 +426,9 @@ function createDemo(voter) {
   };
 }
 
-async function fetchJson(url, init) {
+async function fetchJson(url, init, timeout) {
   const ctl = typeof AbortController === 'function' ? new AbortController() : null;
-  const timer = ctl ? setTimeout(() => ctl.abort(), TIMEOUT_MS) : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), timeout || TIMEOUT_MS) : null;
   let res;
   try {
     res = await fetch(url, { ...init, redirect: 'follow', signal: ctl ? ctl.signal : undefined });
@@ -405,7 +463,7 @@ function createLive(baseUrl, voter) {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body,
-      }); // { ok, room?, info?, rooms?, … }
+      }, action === 'setCover' ? 60000 : 0); // { ok, room?, info?, rooms?, … } · 사진 올리기는 넉넉히 기다린다
     },
   };
 }
@@ -449,7 +507,11 @@ export function createApi(url) {
       if (!admin && !room) throw new ApiError('no_room');
       const res = await impl.send(action, payload, room);
       if (res && res.rooms) this.rooms = res.rooms;
-      if (res && res.info && res.info.id === room) this.info = res.info;
+      if (res && res.info && res.info.id === room) {
+        this.info = res.info;
+        // 선반 목록에도 같은 방 정보(커버 포함)를 반영
+        if (this.rooms && !res.rooms) this.rooms = this.rooms.map((r) => (r.id === room ? { ...r, ...res.info } : r));
+      }
       return res;
     },
   };
@@ -473,8 +535,12 @@ export function errorText(err) {
     demo_admin: '체험 모드에서는 관리자 기능이 꺼져 있어요. 서버를 연결하면 켜져요',
     invalid: '입력을 다시 확인해 주세요',
     no_room: '없거나 닫힌 합주방이에요. 방을 다시 골라 주세요',
+    quota: '이 기기에 사진을 더 담을 자리가 없어요. 다른 판의 사진을 되돌리고 다시 해 주세요',
+    too_big: '사진이 너무 커요. 다른 사진으로 골라 주세요',
+    bad_image: '사진을 읽지 못했어요. 다른 사진으로 골라 주세요',
+    drive: '사진을 드라이브에 저장하지 못했어요. 방장에게 알려 주세요',
   };
-  if (code === 'invalid' && err.message && err.message !== 'invalid') return err.message;
+  if ((code === 'invalid' || code === 'drive') && err.message && err.message !== code) return err.message;
   return map[code] || (err && err.message) || '알 수 없는 문제가 생겼어요';
 }
 

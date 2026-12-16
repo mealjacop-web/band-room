@@ -10,6 +10,11 @@
  *       방 관리(방장): { action:'addRoom', key, name, subtitle, color, id? }
  *                      { action:'setRoom', key, id, name?, subtitle?, color?, order?, active? } → { ok:true, rooms, info }
  *       room 을 빼면 기본 방(jamiro)으로 본다(예전 화면 호환). 없는 방·꺼진 방은 error:'no_room'.
+ *       LP 꾸미기: { action:'setCover', room, target:'room'|'song', songId?, image?(base64 JPEG ≤ 400KB), meta, remove?, key?|voter }
+ *                  방 커버는 방장(key), 곡 커버는 그 곡을 올린 사람(voter) 또는 방장. 사진은 구글 드라이브
+ *                  '베로메로 합주예약 사진' 폴더에 저장하고(링크가 있는 사람 보기), 시트에는 파일 id 와 meta 만.
+ *                  화면에는 cover:{ url:'https://drive.google.com/thumbnail?id=…&sz=w800', meta } 로 나간다
+ *                  (방은 info.cover · rooms[].cover, 곡은 songs[].cover).
  *
  * 관리자 비밀번호는 코드에 두지 않는다: 프로젝트 설정 → 스크립트 속성 → ADMIN_KEY
  * 처음 한 번 setup() 을 실행하면 탭과 머리글을 만든다. 예전 시트에 다시 실행하면 room 칸을 더하고 jamiro 로 채운다.
@@ -23,11 +28,16 @@ var CACHE_KEY = 'jamiro_room_v2_';   // + 방 id
 var ROOMS_CACHE = 'jamiro_rooms_v2';
 var DEFAULT_ROOM = 'jamiro';
 var COLORS = { orange: '#E4512B', mustard: '#D9A43A', mint: '#74BFA6', lavender: '#8E7CC3' };
+var PHOTO_FOLDER = '베로메로 합주예약 사진';   // 판 커버 사진이 모이는 드라이브 폴더 (내 드라이브 맨 위)
+var COVER_MAX_BYTES = 400 * 1024;              // 사진 한 장 최대 크기 (화면에서 800px JPEG 로 줄여 보낸다)
+var BODY_MAX = 12000, BODY_MAX_COVER = 600000; // 요청 글 길이 (사진이 든 setCover 만 길게)
+var COVER_FILTERS = ['none', 'warm', 'faded', 'mono', 'sun'];
+var COVER_STICKERS = ['dot', 'bside', 'tape', 'live', 'star'];
 
 var TABS = {
-  rooms:       ['id', 'name', 'subtitle', 'color', 'order', 'active'],
+  rooms:       ['id', 'name', 'subtitle', 'color', 'order', 'active', 'coverId', 'coverMeta'],
   events:      ['id', 'kind', 'name', 'season', 'date', 'time', 'place', 'status', 'voteFrom', 'voteTo', 'room'],
-  songs:       ['id', 'eventId', 'title', 'artist', 'link', 'need', 'by', 'voter', 'createdAt', 'room'],
+  songs:       ['id', 'eventId', 'title', 'artist', 'link', 'need', 'by', 'voter', 'createdAt', 'room', 'coverId', 'coverMeta'],
   slots:       ['songId', 'part', 'name', 'transferable', 'voter', 'createdAt', 'room'],
   attendance:  ['date', 'name', 'status', 'voter', 'updatedAt', 'room'],
   votes:       ['date', 'name', 'voter', 'createdAt', 'room'],
@@ -65,9 +75,10 @@ function doPost(e) {
   var body;
   try {
     var raw = (e && e.postData && e.postData.contents) || '';
-    if (raw.length > 12000) throw fail_('invalid', '내용이 너무 길어요');
+    if (raw.length > BODY_MAX_COVER) throw fail_('too_big', '사진이 너무 커요');
     body = JSON.parse(raw);
     if (!body || typeof body !== 'object') throw fail_('invalid');
+    if (raw.length > BODY_MAX && body.action !== 'setCover') throw fail_('invalid', '내용이 너무 길어요');
   } catch (err) {
     return out_(err && err.code ? errOut_(err) : { ok: false, error: 'invalid', message: '요청을 읽지 못했어요' });
   }
@@ -102,6 +113,7 @@ function doPost(e) {
     var info = requireRoom_(body.room);
     dispatch_(body, voter, info.id);
     SpreadsheetApp.flush();
+    if (body.action === 'setCover') info = requireRoom_(info.id); // 방 커버가 바뀌었을 수 있다
     cache.remove(CACHE_KEY + info.id);
     cache.remove(ROOMS_CACHE);
     return out_({ ok: true, room: sanitize_(store_(info.id, true), voter), info: info });
@@ -124,7 +136,7 @@ function isActive_(v) { return !/^(false|n|no|0|x)$/i.test(String(v == null ? ''
 
 function roomInfo_(r) {
   var color = normColor_(r.color) || 'orange';
-  return { id: r.id, name: r.name || r.id, subtitle: r.subtitle || '', color: color, colorHex: COLORS[color], order: Number(r.order) || 0, active: isActive_(r.active) };
+  return { id: r.id, name: r.name || r.id, subtitle: r.subtitle || '', color: color, colorHex: COLORS[color], order: Number(r.order) || 0, active: isActive_(r.active), cover: coverOf_(r.coverId, r.coverMeta) };
 }
 
 /** rooms 탭 → 방 목록(꺼진 방 포함). 탭이 아직 없으면(setup 전) 기본 방 하나. */
@@ -136,7 +148,7 @@ function roomsAll_() {
 }
 
 function pub_(info) {
-  return { id: info.id, name: info.name, subtitle: info.subtitle, color: info.color, colorHex: info.colorHex, order: info.order };
+  return { id: info.id, name: info.name, subtitle: info.subtitle, color: info.color, colorHex: info.colorHex, order: info.order, cover: info.cover || null };
 }
 
 /** 켜진 방만 통과. room 이 비면 기본 방. */
@@ -309,6 +321,12 @@ function dispatch_(b, voter, room) {
         .sort(function (a, c) { return c._row - a._row; })
         .forEach(function (r) { slsh.deleteRow(r._row); });
       tab_('songs').deleteRow(rs._row);
+      trashCover_(rs.coverId);
+      return;
+    }
+
+    case 'setCover': {
+      setCover_(b, voter, room);
       return;
     }
 
@@ -358,6 +376,106 @@ function dispatch_(b, voter, room) {
   }
 }
 
+/* ================================================================ LP 꾸미기 (판 커버 사진) */
+
+/** 커버 꾸밈 정보 정리: 필름·제목·스티커. 모르는 값은 기본값으로. */
+function normCoverMeta_(m) {
+  if (typeof m === 'string') { try { m = JSON.parse(m); } catch (e) { m = null; } }
+  m = m && typeof m === 'object' ? m : {};
+  var num = function (v, lo, hi, d) { v = Number(v); return isFinite(v) ? Math.max(lo, Math.min(hi, Math.round(v * 10) / 10)) : d; };
+  var seen = {};
+  var stickers = (Array.isArray(m.stickers) ? m.stickers : []).filter(function (s) {
+    if (!s || COVER_STICKERS.indexOf(String(s.k)) < 0 || seen[s.k]) return false;
+    seen[s.k] = true;
+    return true;
+  }).slice(0, 3).map(function (s) { return { k: String(s.k), x: num(s.x, 0, 100, 50), y: num(s.y, 0, 100, 50), r: num(s.r, -45, 45, 0) }; });
+  return {
+    filter: COVER_FILTERS.indexOf(String(m.filter)) > -1 ? String(m.filter) : 'none',
+    title: m.title !== false,
+    pos: m.pos === 'bottom' ? 'bottom' : 'top',
+    ink: m.ink === 'ink' ? 'ink' : 'paper',
+    stickers: stickers
+  };
+}
+
+/** 시트 칸 → 화면용 커버 (사진이 없으면 null) */
+function coverOf_(id, meta) {
+  id = String(id || '').trim();
+  if (!id) return null;
+  return { url: 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(id) + '&sz=w800', meta: normCoverMeta_(meta) };
+}
+
+/** 사진 폴더 (없으면 만든다) */
+function photoFolder_() {
+  var it = DriveApp.getFoldersByName(PHOTO_FOLDER);
+  return it.hasNext() ? it.next() : DriveApp.createFolder(PHOTO_FOLDER);
+}
+
+/** base64 JPEG → 드라이브 파일 id. 크기·형식 확인. */
+function saveCoverFile_(image, name) {
+  var b64 = String(image || '').replace(/^data:image\/jpe?g;base64,/i, '').replace(/\s+/g, '');
+  if (!b64) throw fail_('invalid', '사진을 골라 주세요');
+  if (!/^[A-Za-z0-9+\/]+=*$/.test(b64)) throw fail_('bad_image', '사진을 읽지 못했어요');
+  if (b64.length > Math.ceil(COVER_MAX_BYTES / 3) * 4) throw fail_('too_big', '사진이 너무 커요');
+  var bytes;
+  try { bytes = Utilities.base64Decode(b64); } catch (e) { throw fail_('bad_image', '사진을 읽지 못했어요'); }
+  if (!bytes || bytes.length < 100 || bytes.length > COVER_MAX_BYTES) throw fail_(bytes && bytes.length > COVER_MAX_BYTES ? 'too_big' : 'bad_image');
+  // JPEG 머리 FF D8 FF (Apps Script 바이트는 부호가 있다)
+  if ((bytes[0] & 255) !== 0xFF || (bytes[1] & 255) !== 0xD8 || (bytes[2] & 255) !== 0xFF) throw fail_('bad_image', 'JPEG 사진만 받을 수 있어요');
+  try {
+    var file = photoFolder_().createFile(Utilities.newBlob(bytes, 'image/jpeg', name + '.jpg'));
+    try { file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) { console.warn('공유 설정 실패: ' + e); }
+    return file.getId();
+  } catch (err) {
+    console.error(err);
+    throw fail_('drive', '사진을 드라이브에 저장하지 못했어요. 방장이 setup() 을 한 번 더 실행해 드라이브 권한을 허락해 주세요');
+  }
+}
+
+/** 예전 사진은 휴지통으로 (실패해도 진행) */
+function trashCover_(id) {
+  id = String(id || '').trim();
+  if (!id) return;
+  try { DriveApp.getFileById(id).setTrashed(true); } catch (e) { console.warn('사진 정리 실패 ' + id + ': ' + e); }
+}
+
+/** setCover: 방 커버는 방장, 곡 커버는 올린 사람 또는 방장 */
+function setCover_(b, voter, room) {
+  var target = b.target === 'song' ? 'song' : 'room';
+  var admin = isAdmin_(b.key || b.adminKey);
+  var sh, row, name;
+  if (target === 'room') {
+    requireAdmin_(b.key || b.adminKey);
+    sh = tab_('rooms');
+    row = find_(readTab_('rooms'), function (r) { return r.id === room; });
+    if (!row) throw fail_('no_room', '없는 합주방이에요');
+    name = 'room-' + room;
+  } else {
+    sh = tab_('songs');
+    row = find_(rows_('songs', room), function (r) { return r.id === String(b.songId || ''); });
+    if (!row) throw fail_('not_found');
+    if (!admin && !(voter && row.voter === voter)) throw fail_('not_owner');
+    name = 'song-' + room + '-' + row.id;
+  }
+  var old = row.coverId || '';
+  if (b.remove) {
+    if (!old && !row.coverMeta) return;
+    row.coverId = ''; row.coverMeta = '';
+    writeRow_(sh, row._row, target === 'room' ? 'rooms' : 'songs', row);
+    trashCover_(old);
+    return;
+  }
+  var meta = JSON.stringify(normCoverMeta_(b.meta));
+  if (b.image) {
+    row.coverId = saveCoverFile_(b.image, name + '-' + Utilities.formatDate(new Date(), TZ, 'yyMMdd-HHmmss'));
+  } else if (!old) {
+    throw fail_('invalid', '사진을 골라 주세요');
+  }
+  row.coverMeta = meta;
+  writeRow_(sh, row._row, target === 'room' ? 'rooms' : 'songs', row);
+  if (b.image && old && old !== row.coverId) trashCover_(old);
+}
+
 /* ================================================================ 읽기 */
 
 /** 탭을 요청 안에서 한 번씩만 읽는 도우미 */
@@ -385,7 +503,7 @@ function buildStore_(room, t) {
   settings.goal = Number(settings.goal) || 6;
 
   var songs = of('songs').map(function (r) {
-    return { id: r.id, eventId: r.eventId, title: r.title, artist: r.artist, link: r.link, need: splitNeed_(r.need), by: r.by, voter: r.voter, createdAt: r.createdAt, slots: {} };
+    return { id: r.id, eventId: r.eventId, title: r.title, artist: r.artist, link: r.link, need: splitNeed_(r.need), by: r.by, voter: r.voter, createdAt: r.createdAt, coverId: r.coverId || '', coverMeta: r.coverMeta || '', slots: {} };
   });
   var byId = {};
   songs.forEach(function (s) { byId[s.id] = s; });
@@ -433,7 +551,7 @@ function sanitize_(s, voter) {
     songs: s.songs.map(function (x) {
       var slots = {};
       Object.keys(x.slots).forEach(function (p) { var sl = x.slots[p]; slots[p] = { name: sl.name, transferable: sl.transferable, mine: me(sl.voter) }; });
-      return { id: x.id, eventId: x.eventId, title: x.title, artist: x.artist, link: x.link, by: x.by, need: x.need, createdAt: x.createdAt, mine: me(x.voter), slots: slots };
+      return { id: x.id, eventId: x.eventId, title: x.title, artist: x.artist, link: x.link, by: x.by, need: x.need, createdAt: x.createdAt, mine: me(x.voter), slots: slots, cover: coverOf_(x.coverId, x.coverMeta) };
     }),
     attendance: s.attendance.map(function (a) { return { date: a.date, name: a.name, status: a.status, mine: me(a.voter) }; }),
     votes: s.votes.map(function (v) { return { date: v.date, name: v.name, mine: me(v.voter) }; }),
@@ -579,9 +697,13 @@ function setup() {
   });
   cache.remove(ROOMS_CACHE);
 
+  // 판 커버 사진 폴더: 여기서 한 번 만들어 두면 드라이브 권한도 이때 같이 묻는다
+  var photo = '';
+  try { photo = ' / 사진 폴더: 내 드라이브 > ' + photoFolder_().getName(); } catch (e) { photo = ' / 주의: 드라이브 사진 폴더를 만들지 못했어요 (' + e + ')'; }
+
   var hasKey = !!PropertiesService.getScriptProperties().getProperty('ADMIN_KEY');
   var msg = '준비 끝. ' + (seeded.length ? '채운 방: ' + seeded.join(', ') : '이미 데이터가 있어서 그대로 뒀어요') +
-    (migrated.length ? ' / room 칸을 jamiro 로 채움: ' + migrated.join(', ') : '') +
+    (migrated.length ? ' / room 칸을 jamiro 로 채움: ' + migrated.join(', ') : '') + photo +
     (hasKey ? '' : ' / 주의: ADMIN_KEY 가 아직 없어요 (프로젝트 설정 → 스크립트 속성)');
   console.log(msg);
   return msg;

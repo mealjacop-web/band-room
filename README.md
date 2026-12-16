@@ -36,6 +36,7 @@ index.html          화면 뼈대
 css/app.css         디자인
 js/config.js        서버 주소 (비우면 체험 모드)
 js/api.js           데이터 어댑터 (체험 모드 / 구글 시트)
+js/cover.js         LP 꾸미기: 사진 필름·스티커·제목 겹치기·JPEG 내보내기
 js/app.js           화면과 동작
 assets/             로고, 파비콘, 공유 이미지
 apps-script/        구글 시트 서버 (Code.gs + 설치 안내)

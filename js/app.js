@@ -1,4 +1,5 @@
-import { createApi, errorText, PARTS, PART_NAME, ROOM_COLORS, ytSearch } from './api.js';
+import { createApi, errorText, normCoverMeta, COVER_FILTERS, COVER_STICKERS, PARTS, PART_NAME, ROOM_COLORS, ytSearch } from './api.js';
+import { FILTER_NAME, STICKER_NAME, STICKER_HOME, photoCover, overlayHtml, stickerThumb, clampCrop, drawPhoto, exportJpeg, loadPhoto } from './cover.js';
 
 /* ===================================================================
  *  자미로콰이방 합주예약 — "LP 선반"
@@ -7,6 +8,7 @@ import { createApi, errorText, PARTS, PART_NAME, ROOM_COLORS, ytSearch } from '.
  *  #room-<id>                 방 안: 앞면(다음 합주) → 크레이트(곡) → 내 트랙 → 카톡 → 번개 → 지난 발매 → 방명록 → 방장 책상
  *  #room-<id>/<섹션>          그 섹션으로 (crate, mine, kakao, flash, past, notes, desk)
  *  #room-<id>/song-<곡 id>    곡 판을 뒤집은 B면 (파트 트랙리스트)
+ *  LP 꾸미기                  판 커버에 우리 사진 붙이기 (방 판: 방장 · 곡 판: 올린 사람 또는 방장)
  * =================================================================== */
 
 const api = createApi(window.BAND_API_URL);
@@ -64,6 +66,9 @@ const ex = readLS(EX_KEY, { on: false, slots: {} });
 if (!ex.slots) ex.slots = {};
 const saveEx = () => writeLS(EX_KEY, ex);
 const exOn = () => !LIVE && !!ex.on;
+/* 예시 곡 판에 붙인 사진 (체험 모드, 이 기기만) */
+const EXC_KEY = 'jamiro-demo-excovers';
+const exCov = readLS(EXC_KEY, {});
 const EX_SONGS = [
   { id: 'ex-1', title: 'Virtual Insanity', artist: 'Jamiroquai', by: '민지', need: ['V', 'G1', 'B', 'D', 'K'], base: { V: '민지', G1: '도윤', B: '하람', D: '서진' } },
   { id: 'ex-2', title: 'Canned Heat', artist: 'Jamiroquai', by: '하람', need: ['V', 'G1', 'G2', 'B', 'D', 'K'], base: { V: '유나', G1: '도윤', G2: '지호', B: '하람', D: '서진', K: '민지' }, yieldP: 'G2' },
@@ -74,7 +79,7 @@ function exSongs(evId) {
     const slots = {};
     Object.entries(x.base).forEach(([p, n]) => { slots[p] = { name: n, transferable: p === x.yieldP, mine: false }; });
     Object.entries(ex.slots[x.id] || {}).forEach(([p, s]) => { if (!slots[p] && x.need.includes(p)) slots[p] = { name: s.name, transferable: !!s.transferable, mine: true }; });
-    return { id: x.id, eventId: evId, title: x.title, artist: x.artist, link: ytSearch(x.artist + ' ' + x.title), by: x.by, need: x.need.slice(), createdAt: '2000-01-0' + (i + 1), mine: false, slots, ex: true };
+    return { id: x.id, eventId: evId, title: x.title, artist: x.artist, link: ytSearch(x.artist + ' ' + x.title), by: x.by, need: x.need.slice(), createdAt: '2000-01-0' + (i + 1), mine: false, slots, ex: true, cover: exCov[x.id] || null };
   });
 }
 const flashOverride = () => (LIVE ? null : (readLS(FLASH_KEY, {})[api.currentRoom] || null));
@@ -247,10 +252,29 @@ function disc(label, ring, id) {
     '<circle cx="50" cy="50" r="1.8" class="d-hole"/></svg>';
 }
 
-const roomCover = (r) => cover({ seed: 'room:' + r.id, title: r.name, sub: r.subtitle || '합주방', cat: catNo(r), tone: r.color });
-const songCover = (s) => cover({ seed: 'song:' + s.title + '|' + s.artist, title: s.title, sub: s.artist, cat: catNo(info()) + '-' + pad(songNo(s) || 0, 2), tone: SONG_TONES[hashStr(s.title + s.artist) % 3] });
+/* 판 커버: 우리 사진을 붙였으면 사진(제목·스티커는 meta 대로 겹쳐서), 아니면 이름과 색으로 찍은 타이포 커버.
+ * 사진 아래에 타이포 커버를 깔아 두어서, 사진을 못 불러오면 그대로 보인다. */
+const roomText = (r) => ({ title: r.name, sub: r.subtitle || '합주방', cat: catNo(r) });
+const songText = (s) => ({ title: s.title, sub: s.artist, cat: catNo(info()) + '-' + pad(songNo(s) || 0, 2) });
+const roomCoverBase = (r) => cover({ seed: 'room:' + r.id, ...roomText(r), tone: r.color });
+const songCoverBase = (s) => cover({ seed: 'song:' + s.title + '|' + s.artist, ...songText(s), tone: SONG_TONES[hashStr(s.title + s.artist) % 3] });
+const roomCover = (r) => roomCoverBase(r) + (r.cover ? photoCover(r.cover, roomText(r), r.name + ' 판 커버 사진') : '');
+const songCover = (s) => songCoverBase(s) + (s.cover ? photoCover(s.cover, songText(s), s.title + ' 판 커버 사진') : '');
+/* 사진 제목이 아래에 있으면 선반 쪽지(hype)를 위로 */
+const titleLow = (c) => !!(c && c.meta && c.meta.title !== false && c.meta.pos === 'bottom');
+
+/* 누가 꾸밀 수 있나: 체험 모드는 이 기기 누구나(방 판·예시 판·내가 올린 곡), 서버는 방장 또는 곡 올린 사람 */
+const canDecorRoom = () => !LIVE || !!st.adminKey;
+const canDecorSong = (s) => !!s && (s.ex ? !LIVE : (!!s.mine || (LIVE && !!st.adminKey)));
+const decorTag = (t, id, label) => '<button type="button" class="decor-tag" data-act="decor" data-t="' + t + '"' + (id ? ' data-id="' + esc(id) + '"' : '') + ' aria-label="' + esc(label) + '"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l4.2-1 10-10a2.1 2.1 0 0 0-3-3l-10 10z"/><path d="M13.5 7.5l3 3"/></svg>LP 꾸미기</button>';
 
 /* =================================================================== 토스트·시트 */
+
+/* 사진 커버를 못 불러오면(지워졌거나 공유가 꺼졌거나) 아래 타이포 커버가 보이게 */
+document.addEventListener('error', (e) => {
+  const t = e.target;
+  if (t && t.classList && t.classList.contains('ph-img')) { const ph = t.closest('.cv-ph'); if (ph) ph.hidden = true; }
+}, true);
 
 let toastTimer;
 function toast(msg, kind) {
@@ -265,6 +289,7 @@ let lastFocus = null;
 function openSheet(html, mount) {
   lastFocus = document.activeElement;
   const sh = $('#sheet');
+  sh.className = 'sheet';
   sh.innerHTML = html;
   $('#scrim').hidden = false;
   document.body.classList.add('locked');
@@ -274,6 +299,7 @@ function openSheet(html, mount) {
 }
 function closeSheet() {
   if ($('#scrim').hidden) return;
+  ED = null;
   $('#scrim').hidden = true;
   $('#sheet').innerHTML = '';
   if ($('#bsWrap').hidden) document.body.classList.remove('locked');
@@ -282,7 +308,7 @@ function closeSheet() {
 const sheetOpen = () => !$('#scrim').hidden;
 const sheetHead = (title, sub) => '<div class="sh-head"><h2 id="sheetTitle">' + esc(title) + '</h2><button type="button" class="textbtn" data-act="close">닫기</button></div>' + (sub ? '<p class="sh-sub">' + sub + '</p>' : '');
 
-$('#scrim').addEventListener('click', (e) => { if (e.target.id === 'scrim') closeSheet(); });
+$('#scrim').addEventListener('click', (e) => { if (e.target.id === 'scrim' && !$('#sheet').classList.contains('sheet-ed')) closeSheet(); }); // 꾸미는 중엔 바깥을 눌러도 안 닫혀요
 $('#bsWrap').addEventListener('click', (e) => { if (e.target.id === 'bsWrap') closeSong(); });
 function trapTab(e, box) {
   const f = $$('button,input,select,textarea,a[href]', box).filter((x) => !x.disabled && x.offsetParent !== null);
@@ -534,7 +560,7 @@ function renderShelf() {
       const last = r.id === api.currentRoom;
       return '<li class="shelf-i" style="--i:' + i + '"><a class="lp" href="' + roomHash(r.id) + '" aria-label="' + esc(r.name + ' 판 꺼내기. ' + (r.next ? (r.next.date ? '다음 합주 ' + mdK(r.next.date) : '날짜 정하는 중') : '') + ', 곡 ' + (r.songs || 0) + ', 확정 ' + (r.confirmed || 0) + (r.next && r.next.date ? ', 갈게요 ' + (r.going || 0) : '')) + '">' +
         '<span class="lp-disc">' + disc(roomHex(r), r.name + ' · ' + catNo(r) + ' · ', 'r' + i) + '</span>' +
-        '<span class="lp-sleeve">' + roomCover(r) + hype(r) + '</span></a>' +
+        '<span class="lp-sleeve' + (titleLow(r.cover) ? ' hype-up' : '') + '">' + roomCover(r) + hype(r) + '</span></a>' +
         '<p class="lp-cap"><span class="lp-name">' + esc(r.name) + '</span>' + (last ? '<span class="lp-last">지난번에 꺼낸 판</span>' : '<span class="lp-sub">' + esc(r.subtitle || '') + '</span>') + '</p></li>';
     }).join('') + addRoomLi() + '</ul>';
   }
@@ -602,7 +628,8 @@ function noticeFor(e) {
 function releaseHtml() {
   const r = info(), e = currentEvent();
   let h = '<section class="release" id="front" aria-labelledby="h-release">';
-  h += '<div class="rl-art"><span class="rl-disc">' + disc(roomHex(r), r.name + ' · ' + catNo(r) + ' · ', 'front') + '</span><span class="rl-sleeve">' + roomCover(r) + '</span></div>';
+  h += '<div class="rl-art"><span class="rl-disc">' + disc(roomHex(r), r.name + ' · ' + catNo(r) + ' · ', 'front') + '</span><span class="rl-sleeve">' + roomCover(r) + '</span>' +
+    (canDecorRoom() ? decorTag('room', '', r.name + ' 판 커버 꾸미기') : '') + '</div>';
   h += '<p class="kicker">' + (e && e.name && e.name !== '다음 합주' ? esc(e.name) : '다음 합주') + '</p>';
   if (!e) {
     h += '<h1 id="h-release" class="rl-date tbd"><span class="num">?.??</span><span class="rl-wd">날짜를 정하는 중이에요</span></h1>';
@@ -852,6 +879,11 @@ function deskHtml() {
   let h = '<section class="sec desk" id="desk" aria-labelledby="h-desk"><div class="sec-h"><p class="kicker">설정</p><h2 id="h-desk">방장 책상</h2></div>';
   h += '<div class="desk-row"><span>화면</span><div class="seg3" role="group" aria-label="화면 테마">' + THEMES.map((t) => '<button type="button" data-act="theme" data-t="' + t + '" aria-pressed="' + (th === t) + '">' + TNAME[t] + '</button>').join('') + '</div></div>';
   h += '<div class="desk-row"><span>처음 안내</span><button type="button" class="textbtn" data-act="guide-again">이용 안내 다시 보기</button></div>';
+  if (canDecorRoom()) {
+    const r = info();
+    h += '<div class="desk-row desk-cover"><span class="dc-l"><span class="dc-sleeve">' + roomCover(r) + '</span><span>판 커버<small>' + (r.cover ? '우리 사진이 붙어 있어요' : '이름과 색으로 찍은 기본 커버예요') + (LIVE ? '' : ' · 이 기기에만 저장돼요') + '</small></span></span>' +
+      '<button type="button" class="btn" data-act="decor" data-t="room">LP 꾸미기</button></div>';
+  }
   if (!LIVE) {
     const f = flashEvent(), o = flashOverride();
     h += '<div class="desk-box"><p class="desk-k">체험용 방장 도구</p><p class="hint">체험 모드는 서버가 없어서 공지·합주 정보 저장이 꺼져 있어요. 대신 이 기기 화면에서만 아래를 해 볼 수 있어요.</p>' +
@@ -1081,7 +1113,8 @@ function renderSong() {
     '<div class="bs-scroll"><div class="bs-body' + (flip ? ' flipping' : '') + '">' +
     '<div class="bs-front st-' + stt + (stampNew ? ' pressing' : '') + '"><span class="bs-disc">' + disc(stt === 'ok' ? '#74BFA6' : '#E8DCCB', stt === 'ok' ? '확정곡 · PRESSED · ' + catNo(info()) + ' · ' : '아직 프레스 전 · ' + filled(s) + '/' + s.need.length + ' · ', 'bs') + '</span>' +
     '<span class="bs-sleeve">' + songCover(s) + '</span>' +
-    (stt === 'ok' ? '<span class="stamp" aria-hidden="true">확정</span>' : '') + '</div>' +
+    (stt === 'ok' ? '<span class="stamp" aria-hidden="true">확정</span>' : '') +
+    (canDecorSong(s) ? decorTag('song', s.id, s.title + ' 판 커버 꾸미기') : '') + '</div>' +
     '<div class="bs-back"><p class="kicker">판 뒷면 · 파트 나누기' + (s.ex ? ' · 예시 판' : '') + '</p><h2 id="bsTitle">' + esc(s.title) + '</h2>' +
     '<p class="bs-by">' + esc(s.artist) + ' <span>· 올린 사람 ' + esc(s.by) + '</span></p>' +
     '<p class="bs-state"><span class="mark ' + stt + '">' + (stt === 'ok' ? '확정곡' : stateLabel(s)) + '</span><span class="num">' + filled(s) + '/' + s.need.length + '</span>' + (stt === 'ok' ? '<span class="sub">모든 파트가 찼어요</span>' : '<span class="sub">다 차면 민트 라벨이 찍혀요</span>') + '</p>' +
@@ -1221,6 +1254,342 @@ function indexSheet() {
     '<div class="btnrow"><a class="btn" href="#shelf" data-act="toc">다른 방 판 고르기</a><button type="button" class="btn quiet" data-act="refresh">새로고침</button></div>');
 }
 
+/* =================================================================== LP 꾸미기 (판 커버 편집기)
+ * 사진 고르기 → 끌어서·두 손가락으로 자리 잡기 → 필름 → 제목 → 스티커 → 저장.
+ * 사진과 필름은 800px JPEG 로 굽고(체험 모드는 600px), 제목·스티커는 meta 로 남겨 어디서든 같은 모습으로 겹친다. */
+
+let ED = null; // 열린 편집기 상태
+
+const PHOTO_ERR = {
+  heic: '아이폰 HEIC 사진은 이 브라우저에서 열리지 않아요. 사진을 스크린샷으로 찍어 올리거나, 사파리에서 다시 골라 주세요',
+  decode: '이 사진은 열 수 없어요. 다른 사진으로 골라 주세요',
+  type: '사진 파일만 고를 수 있어요',
+  big: '사진이 너무 커요(40MB 넘음). 다른 사진으로 골라 주세요',
+};
+
+function openDecor(target, id) {
+  const s = target === 'song' ? songById(id || st.song) : null;
+  if (target === 'song' && !s) return;
+  if (target === 'room' ? !canDecorRoom() : !canDecorSong(s)) {
+    toast(target === 'room' ? '판 커버는 방장 책상에서 방장 비밀번호로 들어오면 꾸밀 수 있어요' : '곡을 올린 사람이나 방장만 꾸밀 수 있어요', 'error');
+    return;
+  }
+  const r = info();
+  const existing = target === 'room' ? r.cover : s.cover;
+  const text = target === 'room' ? roomText(r) : songText(s);
+  const stt = s ? songState(s) : '';
+  ED = {
+    target, id: s ? s.id : '', ex: !!(s && s.ex), mine: !!(s && s.mine), name: text.title, text, existing,
+    src: null, crop: { cx: 0.5, cy: 0.5, z: 1 }, busy: false, resetAsk: false,
+    meta: normCoverMeta(existing ? existing.meta : { filter: 'warm', pos: 'top', ink: 'paper' }),
+  };
+  const base = target === 'room' ? roomCoverBase(r) : songCoverBase(s);
+  const label = target === 'room' ? roomHex(r) : stt === 'ok' ? '#74BFA6' : '#E8DCCB';
+  const seg = (key, opts) => '<div class="seg3" role="group" aria-label="' + esc(opts.label) + '">' + opts.items.map(([v, t]) => '<button type="button" data-ed="meta" data-k="' + key + '" data-v="' + v + '">' + t + '</button>').join('') + '</div>';
+  openSheet('<div class="ed" id="edRoot"><div class="sh-head"><h2 id="sheetTitle">LP 꾸미기</h2><span class="ed-for">' + esc(josa(text.title, '을/를')) + ' 꾸며요</span></div>' +
+    '<p class="sh-sub">우리 사진을 판 커버로 붙여요. 사진을 끌어 자리를 잡고, 두 손가락이나 아래 막대로 크기를 맞춰요.</p>' +
+    '<div class="ed-stage"><div class="ed-lp"><span class="ed-disc">' + disc(label, text.title + ' · ' + text.cat + ' · ', 'ed') + '</span>' +
+    '<span class="ed-sleeve" id="edSleeve" tabindex="0" role="group" aria-label="판 커버 미리보기. 사진을 끌거나 화살표 키로 옮겨요">' + base +
+    '<span class="cv cv-ph" id="edPh"></span>' +
+    '<button type="button" class="ed-empty" data-ed="pick"><span class="ed-empty-i" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-9 8"/></svg></span><b>사진 고르기</b><span>앨범에서 한 장 골라요</span></button>' +
+    '</span></div></div>' +
+    '<input type="file" accept="image/*" id="edFile" class="sr" tabindex="-1" aria-hidden="true">' +
+    '<p class="ed-msg" id="edMsg" role="status"></p>' +
+    '<div class="ed-tools">' +
+    '<div class="ed-row ed-photo"><button type="button" class="btn" data-ed="pick" id="edPick" autofocus>사진 고르기</button>' +
+    '<label class="ed-zoom" for="edZoom"><span class="sr">사진 크기</span><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>' +
+    '<input type="range" id="edZoom" min="1" max="4" step="0.01" value="1"><svg viewBox="0 0 24 24" aria-hidden="true" class="big"><rect x="3.5" y="3.5" width="17" height="17" rx="2"/></svg></label></div>' +
+    '<fieldset class="ed-group"><legend>필름</legend><div class="ed-films">' + COVER_FILTERS.map((f) => '<button type="button" class="ed-film" data-ed="filter" data-v="' + f + '"><canvas width="112" height="112" data-f="' + f + '"></canvas><span>' + FILTER_NAME[f] + '</span></button>').join('') + '</div>' +
+    '<p class="hint ed-old" id="edOld" hidden>필름과 위치는 새 사진을 고르면 바꿀 수 있어요. 제목과 스티커는 지금 바로 바꿔요.</p></fieldset>' +
+    '<fieldset class="ed-group"><legend>제목</legend><div class="ed-title">' +
+    seg('title', { label: '제목 보이기', items: [['1', '보이기'], ['0', '숨기기']] }) +
+    seg('pos', { label: '제목 자리', items: [['top', '위'], ['bottom', '아래']] }) +
+    seg('ink', { label: '글자 색', items: [['ink', '먹'], ['paper', '종이']] }) + '</div></fieldset>' +
+    '<fieldset class="ed-group"><legend>스티커 <small>세 장까지 · 판 위에서 끌어 옮겨요</small></legend><div class="ed-stks">' +
+    COVER_STICKERS.map((k) => '<button type="button" class="ed-stk" data-ed="sticker" data-v="' + k + '" aria-label="' + esc(STICKER_NAME[k]) + ' 스티커">' + stickerThumb(k) + '<span>' + STICKER_NAME[k] + '</span></button>').join('') + '</div></fieldset>' +
+    '</div>' +
+    '<div class="ed-actions"><button type="button" class="btn solid wide" data-ed="save" id="edSave">저장</button>' +
+    '<div class="ed-actions2"><button type="button" class="textbtn" data-ed="reset" id="edReset">원래 커버로 되돌리기</button><button type="button" class="btn" data-ed="cancel">취소</button></div></div></div>',
+  mountDecor);
+  $('#sheet').classList.add('sheet-ed');
+}
+
+function mountDecor(sh) {
+  const file = $('#edFile', sh), zoom = $('#edZoom', sh), sleeve = $('#edSleeve', sh);
+  // #sheet 는 계속 쓰는 요소라, 열 때마다 새로 생기는 #edRoot 에 붙인다 (두 번 처리 방지)
+  $('#edRoot', sh).addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ed]');
+    if (!b || b.disabled || !ED) return;
+    const v = b.dataset.v;
+    switch (b.dataset.ed) {
+      case 'pick': file.value = ''; file.click(); break;
+      case 'filter': if (ED.src) { ED.meta.filter = v; edPaint(); edSync(); } break;
+      case 'meta':
+        if (b.dataset.k === 'title') ED.meta.title = v === '1';
+        else ED.meta[b.dataset.k] = v;
+        edOverlay(); edSync();
+        break;
+      case 'sticker': {
+        const i = ED.meta.stickers.findIndex((x) => x.k === v);
+        if (i > -1) ED.meta.stickers.splice(i, 1);
+        else if (ED.meta.stickers.length >= 3) { edMsg('스티커는 세 장까지 붙일 수 있어요. 하나를 떼고 골라 주세요'); return; }
+        else ED.meta.stickers.push({ k: v, ...STICKER_HOME[v] });
+        edMsg('');
+        edOverlay(); edSync();
+        break;
+      }
+      case 'save': edSave(); break;
+      case 'reset': edReset(); break;
+      case 'cancel': closeSheet(); break;
+      default: break;
+    }
+  });
+  file.addEventListener('change', async () => {
+    const f = file.files && file.files[0];
+    if (!f || !ED) return;
+    edMsg('사진을 펼치는 중이에요…');
+    try {
+      const src = await loadPhoto(f);
+      if (!ED) return;
+      ED.src = src;
+      ED.crop = clampCrop({ cx: 0.5, cy: 0.5, z: 1 }, src);
+      ED.resetAsk = false;
+      edMsg('');
+      edMount(); edThumbs();
+    } catch (err) {
+      edMsg(PHOTO_ERR[err.code] || PHOTO_ERR.decode, true);
+    }
+  });
+  zoom.addEventListener('input', () => { if (!ED || !ED.src) return; ED.crop = clampCrop({ ...ED.crop, z: +zoom.value }, ED.src); edPaint(); });
+  zoom.addEventListener('change', edThumbs);
+
+  // 끌기: 스티커는 스티커만, 그 밖은 사진 위치. 두 손가락이면 확대.
+  const pts = new Map();
+  let drag = null, pinch = null;
+  sleeve.addEventListener('pointerdown', (e) => {
+    if (!ED || e.button > 0) return;
+    const stk = e.target.closest('.stk[data-k]');
+    const W = sleeve.getBoundingClientRect().width;
+    if (stk) {
+      e.preventDefault();
+      const it = ED.meta.stickers.find((x) => x.k === stk.dataset.k);
+      if (!it) return;
+      stk.setPointerCapture(e.pointerId);
+      stk.classList.add('dragging');
+      drag = { stk, it, x0: e.clientX, y0: e.clientY, sx: it.x, sy: it.y, W, id: e.pointerId };
+      return;
+    }
+    if (!ED.src) return;
+    e.preventDefault();
+    sleeve.setPointerCapture(e.pointerId);
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    sleeve.classList.add('panning');
+    if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), z: ED.crop.z }; }
+  });
+  const move = (e) => {
+    if (!ED) return;
+    if (drag && e.pointerId === drag.id) {
+      const it = drag.it;
+      it.x = Math.round(Math.min(97, Math.max(3, drag.sx + ((e.clientX - drag.x0) / drag.W) * 100)) * 10) / 10;
+      it.y = Math.round(Math.min(97, Math.max(3, drag.sy + ((e.clientY - drag.y0) / drag.W) * 100)) * 10) / 10;
+      drag.stk.style.left = it.x + '%';
+      drag.stk.style.top = it.y + '%';
+      return;
+    }
+    const p = pts.get(e.pointerId);
+    if (!p || !ED.src) return;
+    const W = sleeve.getBoundingClientRect().width;
+    const dx = e.clientX - p.x, dy = e.clientY - p.y;
+    p.x = e.clientX; p.y = e.clientY;
+    const src = ED.src, k = (W / Math.min(src.width, src.height)) * ED.crop.z;
+    let crop = { ...ED.crop, cx: ED.crop.cx - dx / pts.size / (k * src.width), cy: ED.crop.cy - dy / pts.size / (k * src.height) };
+    if (pinch && pts.size === 2) {
+      const [a, b] = [...pts.values()];
+      crop.z = pinch.z * (Math.hypot(a.x - b.x, a.y - b.y) / (pinch.d || 1));
+      zoom.value = Math.min(4, Math.max(1, crop.z));
+    }
+    ED.crop = clampCrop(crop, src);
+    edPaint();
+  };
+  const up = (e) => {
+    if (drag && e.pointerId === drag.id) { drag.stk.classList.remove('dragging'); drag = null; return; }
+    if (!pts.has(e.pointerId)) return;
+    pts.delete(e.pointerId);
+    if (pts.size < 2) pinch = null;
+    if (!pts.size) { sleeve.classList.remove('panning'); edThumbs(); }
+  };
+  sleeve.addEventListener('pointermove', move);
+  sleeve.addEventListener('pointerup', up);
+  sleeve.addEventListener('pointercancel', up);
+  sleeve.addEventListener('wheel', (e) => {
+    if (!ED || !ED.src) return;
+    e.preventDefault();
+    ED.crop = clampCrop({ ...ED.crop, z: ED.crop.z * (e.deltaY < 0 ? 1.06 : 1 / 1.06) }, ED.src);
+    zoom.value = ED.crop.z;
+    edPaint();
+  }, { passive: false });
+  sleeve.addEventListener('keydown', (e) => {
+    if (!ED || !ED.src) return;
+    const step = 0.02 / ED.crop.z, m = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    if (!m) return;
+    e.preventDefault();
+    ED.crop = clampCrop({ ...ED.crop, cx: ED.crop.cx + m[0], cy: ED.crop.cy + m[1] }, ED.src);
+    edPaint();
+  });
+  edMount();
+}
+
+/* 미리보기 판 다시 짜기: 새 사진이면 캔버스, 예전 사진이면 img, 없으면 빈 판 */
+function edMount() {
+  const ph = $('#edPh');
+  if (!ph || !ED) return;
+  const has = !!(ED.src || ED.existing);
+  ph.hidden = !has;
+  ph.innerHTML = ED.src ? '<canvas class="ph-img" id="edCv"></canvas>' : ED.existing ? '<img class="ph-img" src="' + esc(ED.existing.url) + '" alt="' + esc(ED.name + ' 지금 판 커버 사진') + '" draggable="false">' : '';
+  ph.insertAdjacentHTML('beforeend', overlayHtml(ED.meta, ED.text, true));
+  $('.ed-empty').hidden = has;
+  if (ED.src) {
+    const cv = $('#edCv');
+    const W = $('#edSleeve').getBoundingClientRect().width || 280;
+    cv.width = cv.height = Math.min(720, Math.round(W * Math.min(2, window.devicePixelRatio || 1)));
+    $('#edZoom').value = ED.crop.z;
+    edPaint();
+  }
+  edSync();
+}
+function edOverlay() {
+  const ph = $('#edPh');
+  if (!ph || !ED) return;
+  const ov = ph.querySelector('.ph-ov');
+  if (ov) ov.outerHTML = overlayHtml(ED.meta, ED.text, true);
+}
+let edRaf = 0;
+function edPaint() {
+  if (edRaf) return;
+  edRaf = requestAnimationFrame(() => {
+    edRaf = 0;
+    const cv = $('#edCv');
+    if (cv && ED && ED.src) drawPhoto(cv, ED.src, ED.crop, ED.meta.filter);
+  });
+}
+/* 필름 고르는 칸의 작은 미리보기: 지금 자른 모양 그대로 */
+function edThumbs() {
+  if (!ED || !ED.src) return;
+  $$('.ed-film canvas').forEach((c) => drawPhoto(c, ED.src, ED.crop, c.dataset.f));
+}
+/* 버튼 상태 맞추기 */
+function edSync() {
+  if (!ED) return;
+  const m = ED.meta, photo = !!ED.src;
+  const pick = $('#edPick');
+  if (pick) pick.textContent = photo || ED.existing ? '다른 사진 고르기' : '사진 고르기';
+  $('#edZoom').disabled = !photo;
+  $('.ed-zoom').hidden = !photo;
+  $('.ed-films').hidden = !photo;
+  const old = $('#edOld');
+  old.hidden = photo;
+  old.textContent = ED.existing ? '필름과 위치는 새 사진을 고르면 바꿀 수 있어요. 제목과 스티커는 지금 바로 바꿔요.' : '사진을 고르면 다섯 가지 필름을 대 볼 수 있어요.';
+  $$('.ed-film').forEach((b) => { b.disabled = !photo; b.setAttribute('aria-pressed', String(photo && b.dataset.v === m.filter)); });
+  $$('[data-ed="meta"]').forEach((b) => {
+    const k = b.dataset.k, on = k === 'title' ? (b.dataset.v === '1') === m.title : m[k] === b.dataset.v;
+    b.setAttribute('aria-pressed', String(on));
+    if (k !== 'title') b.disabled = !m.title;
+  });
+  $$('.ed-stk').forEach((b) => {
+    const on = m.stickers.some((x) => x.k === b.dataset.v);
+    b.setAttribute('aria-pressed', String(on));
+    b.classList.toggle('full', !on && m.stickers.length >= 3);
+  });
+  const reset = $('#edReset');
+  reset.hidden = !(ED.existing || ED.src);
+  reset.textContent = ED.resetAsk ? '한 번 더 누르면 사진을 떼어 내요' : '원래 커버로 되돌리기';
+  reset.classList.toggle('warn', ED.resetAsk);
+  $('#edSave').disabled = ED.busy || !(ED.src || ED.existing);
+}
+function edMsg(t, err) {
+  const m = $('#edMsg');
+  if (!m) return;
+  m.textContent = t || '';
+  m.classList.toggle('err', !!err);
+}
+
+/* 체험 모드 예시 판 사진: 이 기기 localStorage */
+function saveExCover(id, cv) {
+  const next = { ...exCov };
+  if (cv) next[id] = cv; else delete next[id];
+  try { localStorage.setItem(EXC_KEY, JSON.stringify(next)); } catch (e) { const er = new Error('quota'); er.code = 'quota'; throw er; }
+  Object.keys(exCov).forEach((k) => delete exCov[k]);
+  Object.assign(exCov, next);
+}
+
+async function edSend(body) {
+  if (ED.ex) {
+    saveExCover(ED.id, body.remove ? null : { url: body.image || ED.existing.url, meta: normCoverMeta(body.meta) });
+    return;
+  }
+  const payload = { target: ED.target, ...body };
+  if (ED.target === 'song') payload.songId = ED.id;
+  if (LIVE && st.adminKey && (ED.target === 'room' || !ED.mine)) payload.key = st.adminKey;
+  const res = await api.send('setCover', payload);
+  if (res && res.room) setRoom(res.room, true);
+  if (api.rooms) st.rooms = api.rooms;
+}
+
+function edBusy(on, label) {
+  ED.busy = on;
+  const b = $('#edSave');
+  if (b) { b.textContent = on ? label : '저장'; b.classList.toggle('busy', on); }
+  edSync();
+  spin(on);
+}
+
+async function edSave() {
+  if (!ED || ED.busy) return;
+  if (!ED.src && !ED.existing) { edMsg('사진을 먼저 골라 주세요', true); return; }
+  const meta = normCoverMeta(ED.meta);
+  edBusy(true, ED.src ? '판에 붙이는 중…' : '저장하는 중…');
+  await new Promise((r) => setTimeout(r, 30)); // 버튼 글이 먼저 바뀌게
+  try {
+    const body = { meta };
+    if (ED.src) body.image = LIVE ? exportJpeg(ED.src, ED.crop, meta.filter, 800, 530000) : exportJpeg(ED.src, ED.crop, meta.filter, 600, 330000);
+    await edSend(body);
+    const name = ED.name;
+    ED = null;
+    closeSheet();
+    renderRoomAll();
+    toast(josa(name, '을/를') + ' 우리 사진으로 꾸몄어요');
+  } catch (err) {
+    if (!ED) return;
+    edBusy(false);
+    edMsg(errorText(err), true);
+    if (err.code === 'bad_key') adminOff();
+  }
+}
+
+async function edReset() {
+  if (!ED || ED.busy) return;
+  if (!ED.existing) { // 아직 저장 전: 고른 사진만 내려놓기
+    ED.src = null; ED.meta.stickers = [];
+    edMount(); edMsg('');
+    return;
+  }
+  if (!ED.resetAsk) { ED.resetAsk = true; edSync(); return; }
+  edBusy(true, '되돌리는 중…');
+  try {
+    await edSend({ remove: true });
+    const name = ED.name;
+    ED = null;
+    closeSheet();
+    renderRoomAll();
+    toast(josa(name, '은/는') + ' 원래 커버로 돌아왔어요');
+  } catch (err) {
+    if (!ED) return;
+    edBusy(false);
+    ED.resetAsk = false; edSync();
+    edMsg(errorText(err), true);
+  }
+}
+
 /* =================================================================== 이벤트 */
 
 document.addEventListener('click', (e) => {
@@ -1311,6 +1680,7 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'admin-out': adminOff(); toast('관리자 모드에서 나왔어요'); break;
+    case 'decor': openDecor(t.dataset.t === 'song' ? 'song' : 'room', t.dataset.id || ''); break;
     default: break;
   }
 });
