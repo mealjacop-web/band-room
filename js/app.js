@@ -4,7 +4,7 @@ import { createApi, errorText, PARTS, PART_NAME, ROOM_COLORS, ytSearch } from '.
  *  자미로콰이방 합주예약 — "LP 선반"
  *
  *  #shelf                     합주방 선반 (방마다 LP 한 장)
- *  #room-<id>                 방 안: 앞면(다음 합주) → 크레이트(곡) → 내 트랙 → 카톡 → 번개 → 지난 발매 → 건의 → 방장 책상
+ *  #room-<id>                 방 안: 앞면(다음 합주) → 크레이트(곡) → 내 트랙 → 카톡 → 번개 → 지난 발매 → 방명록 → 방장 책상
  *  #room-<id>/<섹션>          그 섹션으로 (crate, mine, kakao, flash, past, notes, desk)
  *  #room-<id>/song-<곡 id>    곡 판을 뒤집은 B면 (파트 트랙리스트)
  * =================================================================== */
@@ -13,7 +13,7 @@ const api = createApi(window.BAND_API_URL);
 const LIVE = api.mode === 'live';
 const REFRESH_MS = 45000;
 const STATUS_LABEL = { go: '갈게요', no: '못 가요', maybe: '고민 중' };
-const SECTIONS = ['front', 'crate', 'mine', 'kakao', 'flash', 'past', 'desk'];
+const SECTIONS = ['front', 'crate', 'mine', 'kakao', 'flash', 'past', 'guest', 'desk'];
 const PAPER = '#F2EADF', INK = '#1A1714';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -690,7 +690,7 @@ function crateItem(s, i) {
     (mine.length ? '<span class="mark mine">' + mine.map((p) => PART_NAME[p]).join('·') + '</span>' : '') + (s.ex ? '<span class="mark ex">예시</span>' : '') + '</p></div></li>';
 }
 
-/* =================================================================== 방: 내 트랙 · 카톡 · 번개 · 지난 발매 · 건의 · 방장 */
+/* =================================================================== 방: 내 트랙 · 카톡 · 번개 · 지난 발매 · 방명록 · 방장 */
 
 function mineHtml() {
   const e = currentEvent();
@@ -825,12 +825,16 @@ function suggestionsView() {
 }
 
 function notesHtml() {
-  const sg = suggestionsView();
-  let h = '<section class="sec" id="notes" aria-labelledby="h-notes"><div class="sec-h"><p class="kicker">라이너 노트</p><h2 id="h-notes">사이트 건의함</h2></div>';
-  h += '<form id="sgF" class="note-form" novalidate><div class="field"><label for="sgT">불편한 점, 바라는 점</label><textarea id="sgT" maxlength="1000" placeholder="한 줄이라도 좋아요"></textarea></div>' +
-    '<div class="nf-row"><div class="field"><label for="sgN">닉네임</label><input id="sgN" value="' + esc(prefs.nick) + '" maxlength="12"></div>' +
-    '<label class="check"><input type="checkbox" id="sgP"><span>방장만 보기</span></label></div><div class="btnrow"><button class="btn" type="submit">보내기</button></div></form>';
-  if (sg.length) h += '<ul class="sugg">' + sg.map((s) => '<li' + (s.at === st.lastSugg ? ' class="new"' : '') + '><p>' + esc(s.text) + '</p><span>' + esc(s.name || '익명') + ' · ' + new Date(s.at).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric' }) + (s.priv ? ' · 방장만 보기' : '') + '</span></li>').join('') + '</ul>';
+  const sg = suggestionsView().filter((x) => !x.priv);
+  const fmt = (at) => { const d = new Date(at); return isNaN(d) ? '' : (d.getMonth() + 1) + '.' + d.getDate(); };
+  let h = '<section class="sec guest" id="guest" aria-labelledby="h-guest"><div class="sec-h"><p class="kicker">속지에 남기는 한마디</p><h2 id="h-guest">방명록</h2></div>';
+  h += '<form id="sgF" class="gb-form" novalidate><label class="sr" for="sgT">방명록 한마디</label><textarea id="sgT" maxlength="200" rows="2" placeholder="오늘 합주 어땠어요? 한마디 남겨 주세요"></textarea>' +
+    '<div class="gb-row"><label class="sr" for="sgN">이름</label><input id="sgN" value="' + esc(prefs.nick) + '" maxlength="12" placeholder="이름" autocomplete="nickname"><button class="btn" type="submit">남기기</button></div></form>';
+  if (sg.length) {
+    h += '<ul class="gb">' + sg.map((x, i) => '<li class="' + (x.at === st.lastSugg ? 'new ' : '') + 't' + (i % 4) + '"><p>' + esc(x.text) + '</p><span class="gb-sig">' + esc(x.name || '익명') + '</span><span class="gb-d num">' + fmt(x.at) + '</span></li>').join('') + '</ul>';
+  } else {
+    h += '<p class="gb-empty">아직 아무도 다녀가지 않았어요. 첫 줄을 남겨 주세요.</p>';
+  }
   return h + '</section>';
 }
 
@@ -918,7 +922,7 @@ function renderRoom() {
   const ae = document.activeElement;
   const fk = ae && ae !== document.body && box.contains(ae) ? focusKey(ae) : null;
 
-  box.innerHTML = '<div class="room-grid"><div class="room-a">' + releaseHtml() + '</div><div class="room-b">' + guideHtml() + crateHtml() + mineHtml() + kakaoHtml() + flashHtml() + pastHtml() + deskHtml() + '</div></div>' + signoff();
+  box.innerHTML = '<div class="room-grid"><div class="room-a">' + releaseHtml() + '</div><div class="room-b">' + guideHtml() + crateHtml() + mineHtml() + kakaoHtml() + flashHtml() + pastHtml() + notesHtml() + deskHtml() + '</div></div>' + signoff();
 
   Object.entries(keep).forEach(([id, v]) => {
     const x = document.getElementById(id);
@@ -947,19 +951,18 @@ function mountRoomForms() {
   const sgF = $('#sgF');
   if (sgF) sgF.addEventListener('submit', (e) => {
     e.preventDefault();
-    const text = $('#sgT').value.trim(), name = $('#sgN').value.trim(), priv = $('#sgP').checked;
-    if (!text) { toast('내용을 적어 주세요', 'error'); return; }
+    const text = $('#sgT').value.trim(), name = $('#sgN').value.trim();
+    if (!text) { toast('한마디를 적어 주세요', 'error'); return; }
     const at = new Date().toISOString();
     st.lastSugg = at;
     $('#sgT').value = '';
-    if (priv) { prefs.mySugg = [{ name: name || '익명', text, at, room: api.currentRoom }, ...(prefs.mySugg || [])].slice(0, 20); savePrefs(); }
-    act('suggest', { name, text, private: priv }, (r) => { if (!priv) r.suggestions.unshift({ name: name || '익명', text, at }); }, {
+    act('suggest', { name, text, private: false }, (r) => { r.suggestions.unshift({ name: name || '익명', text, at }); }, {
       ok: (res) => {
         const top = res && res.room && res.room.suggestions && res.room.suggestions[0];
-        if (!priv && top && top.text === text) { st.lastSugg = top.at; renderRoom(); }
-        toast('건의를 받았어요. 고마워요');
+        if (top && top.text === text) { st.lastSugg = top.at; renderRoom(); }
+        toast('방명록에 남겼어요. 고마워요');
       },
-    }).then((ok) => { if (!ok && priv) { prefs.mySugg = prefs.mySugg.filter((s) => s.at !== at); savePrefs(); renderRoom(); } });
+    });
   });
   const adF = $('#adF');
   if (adF) adF.addEventListener('submit', async (e) => {
@@ -1211,6 +1214,7 @@ function indexSheet() {
     ['kakao', '카톡 송폼', '송폼 링크 한 번에 복사'],
     ['flash', '번개 투표', f && flashOpen(f) ? '토요일 투표 중' : '투표 준비 중'],
     ['past', '지난 발매', (R().archive || []).length + '장'],
+    ['guest', '방명록', (R().suggestions || []).length ? (R().suggestions || []).length + '줄 남았어요' : '첫 줄을 남겨 주세요'],
     ['desk', '방장 책상', '화면 테마 · 관리자'],
   ];
   openSheet(sheetHead(info().name + ' 목차') + '<ol class="toc">' + rows.map((r, i) => '<li><a href="' + roomHash(null, r[0]) + '" data-act="toc"><span class="num toc-n">' + (i < 1 ? 'A' : i < 3 ? 'A' + (i + 1) : 'B' + (i - 2)) + '</span><span class="toc-t">' + r[1] + '</span><span class="toc-s">' + esc(r[2]) + '</span></a></li>').join('') + '</ol>' +

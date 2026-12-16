@@ -572,15 +572,25 @@ mark { background: color-mix(in srgb, var(--mustard) 45%, transparent); color: i
 .cr-dots { border-bottom: 1px dotted var(--line); transform: translateY(-4px); }
 .credits li.top b { color: var(--accent-ink); }
 
-/* 건의함 */
-.note-form .nf-row { display: grid; grid-template-columns: 1fr auto; gap: var(--s3); align-items: end; }
-.note-form .nf-row .field { margin-bottom: 0; }
-.note-form .btnrow { margin-top: var(--s3); }
-.sugg { margin-top: var(--s5); display: grid; gap: 0; border-top: 1px solid var(--line); }
-.sugg li { padding: 12px 0; border-bottom: 1px solid var(--line); }
-.sugg p { font-family: var(--serif); font-size: 16px; white-space: pre-line; }
-.sugg span { font-size: 13px; color: var(--sub); }
-.sugg li.new p { color: var(--accent-ink); }
+/* 방명록 — LP 속지에 남긴 손글씨 */
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.gb-form { padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 4px; }
+.gb-form textarea { width: 100%; min-height: 72px; border: 0; border-bottom: 1px dashed var(--line); border-radius: 0; background: transparent; padding: 4px 0 10px; font: 22px/1.4 var(--hand); color: var(--ink); resize: vertical; }
+.gb-form textarea:focus { outline: none; border-bottom-color: var(--accent); }
+.gb-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s3); margin-top: var(--s3); }
+.gb-row input { min-height: 44px; font-size: 16px; }
+.gb { margin-top: var(--s5); display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 18px 16px; }
+.gb li { position: relative; padding: 16px 16px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 2px; box-shadow: 0 1px 0 var(--line); }
+.gb li.t0 { transform: rotate(-.8deg); } .gb li.t1 { transform: rotate(.6deg); } .gb li.t2 { transform: rotate(-.3deg); } .gb li.t3 { transform: rotate(.9deg); }
+.gb li::before { content: ""; position: absolute; top: -7px; left: 50%; width: 54px; height: 14px; margin-left: -27px; background: var(--tape, rgba(217, 164, 58, .45)); transform: rotate(-3deg); }
+.gb li.t1::before { background: rgba(116, 191, 166, .45); } .gb li.t2::before { background: rgba(228, 81, 43, .3); } .gb li.t3::before { background: rgba(142, 124, 195, .35); }
+.gb p { font: 21px/1.4 var(--hand); white-space: pre-line; overflow-wrap: anywhere; }
+.gb-sig { display: inline-block; margin-top: 8px; font-weight: 600; font-size: 14px; }
+.gb-sig::before { content: "— "; color: var(--sub); }
+.gb-d { float: right; margin-top: 10px; font-size: 13px; color: var(--sub); }
+.gb li.new { border-color: var(--accent); }
+.gb-empty { margin-top: var(--s4); font: 20px/1.4 var(--hand); color: var(--sub); }
+@media (prefers-reduced-motion: reduce) { .gb li { transform: none !important; } }
 
 /* 방장 책상 */
 .desk-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-height: 56px; border-bottom: 1px solid var(--line); }
