@@ -428,7 +428,7 @@ function route() {
   }
   if (r.view === 'shelf') {
     closeSong(true);
-    if (st.view !== 'shelf') { st.view = 'shelf'; st.rooms = st.rooms || null; renderChrome(); renderShelf(); window.scrollTo(0, 0); loadRooms(); }
+    if (st.view !== 'shelf') { st.view = 'shelf'; st.rooms = st.rooms || null; renderChrome(); renderShelf(); window.scrollTo(0, 0); requestAnimationFrame(() => window.scrollTo(0, 0)); loadRooms(); }
     return;
   }
   const entering = st.view !== 'room' || api.currentRoom !== r.room;
@@ -480,18 +480,19 @@ function nickChip() {
 
 function renderChrome() {
   document.body.dataset.view = st.view;
-  $('#shelf').hidden = st.view !== 'shelf';
+  $('#v-shelf').hidden = st.view !== 'shelf';
   $('#room').hidden = st.view !== 'room';
   $('#deck').hidden = st.view !== 'room';
   const bar = $('#bar');
   if (st.view === 'shelf') {
-    bar.innerHTML = '<div class="wrap bar-in"><a class="brand" href="#shelf" aria-label="자미로콰이방 합주예약 시스템">' +
-      '<img class="logo logo-light" src="assets/lockup.svg" width="154" height="56" alt="자미로콰이방"><img class="logo logo-dark" src="assets/lockup-dark.svg" width="154" height="56" alt="" aria-hidden="true"></a>' +
+    bar.innerHTML = '<div class="wrap bar-in"><a class="brand" href="#shelf" aria-label="VERO MERO 합주예약 시스템">' +
+      '<img class="logo vm logo-light" src="assets/veromero.png" width="1600" height="199" alt="VERO MERO"><img class="logo vm logo-dark" src="assets/veromero-dark.png" width="1600" height="199" alt="" aria-hidden="true"></a>' +
       nickChip() + '</div>';
   } else {
     const r = info();
-    bar.innerHTML = '<div class="wrap bar-in"><a class="back" href="#shelf"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>선반</a>' +
-      '<p class="bar-room"><span class="bar-dot" style="background:' + esc(roomHex(r)) + '" aria-hidden="true"></span><span class="bar-name">' + esc(r.name) + '</span></p>' +
+    bar.innerHTML = '<div class="wrap bar-in"><a class="back back-icon" href="#shelf" aria-label="선반으로"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></a>' +
+      '<a class="brand" href="#shelf" aria-label="VERO MERO 선반으로">' +
+      '<img class="logo vm logo-light" src="assets/veromero.png" width="1600" height="199" alt="VERO MERO"><img class="logo vm logo-dark" src="assets/veromero-dark.png" width="1600" height="199" alt="" aria-hidden="true"></a>' +
       nickChip() + '</div>';
     $('.pl-label').style.background = roomHex(r);
   }
@@ -517,7 +518,7 @@ function hype(r) {
 }
 
 function renderShelf() {
-  const v = $('#shelf');
+  const v = $('#v-shelf');
   let h = '<div class="wrap shelf-head"><p class="kicker">베로메로네 레코드 선반</p>' +
     '<h1 id="h-shelf">오늘은 어느 판을<br>꺼내 볼까요?</h1>' +
     '<p class="lede">합주방마다 판이 한 장씩 꽂혀 있어요. 판을 꺼내면 다음 합주와 곡 크레이트가 열려요.</p></div>';

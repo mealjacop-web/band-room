@@ -172,6 +172,10 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); ou
 .bar-in { display: flex; align-items: center; gap: var(--s3); min-height: 72px; padding-top: 8px; padding-bottom: 4px; }
 .brand { display: block; margin-left: -4px; }
 .logo { height: 48px; width: auto; }
+.logo.vm { height: 24px; }
+.back.back-icon { min-width: 44px; justify-content: center; padding-inline: 0; margin-right: calc(-1 * var(--s2)); }
+.bar-in .brand { margin-right: auto; }
+@media (max-width: 370px) { .logo.vm { height: 20px; } }
 .brand .logo-light { display: block; }
 .nick {
   margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px;
