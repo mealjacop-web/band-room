@@ -1,4 +1,4 @@
-import { createApi, errorText, normCoverMeta, COVER_FILTERS, COVER_STICKERS, PARTS, PART_NAME, ROOM_COLORS, ytSearch, LOCK_MIN, LOCK_MAX } from './api.js';
+import { createApi, errorText, normCoverMeta, COVER_FILTERS, COVER_STICKERS, PARTS, PART_NAME, ROOM_COLORS, ytSearch, LOCK_MIN, LOCK_MAX, prettyKey } from './api.js';
 import { FILTER_NAME, STICKER_NAME, STICKER_HOME, photoCover, overlayHtml, stickerThumb, clampCrop, drawPhoto, exportJpeg, loadPhoto } from './cover.js';
 
 /* ===================================================================
@@ -8,9 +8,12 @@ import { FILTER_NAME, STICKER_NAME, STICKER_HOME, photoCover, overlayHtml, stick
  *  #room-<id>                 방 안: 앞면(다음 합주) → 크레이트(곡) → 내 트랙 → 카톡 → 번개 → 지난 발매 → 방명록 → 방장 책상
  *  #room-<id>/<섹션>          그 섹션으로 (crate, mine, kakao, flash, past, notes, desk)
  *  #room-<id>/song-<곡 id>    곡 판을 뒤집은 B면 (파트 트랙리스트)
- *  LP 꾸미기                  판 커버에 우리 사진 붙이기 (방 판: 방장 · 곡 판: 올린 사람 또는 방장)
+ *  LP 꾸미기                  판 커버에 우리 사진 붙이기 (방 판: 방장·부방장 · 곡 판: 올린 사람 또는 방장·부방장)
  *  자물쇠                     방장이 방에 비밀번호를 걸면 선반의 판은 비닐 포장 + 봉인 스티커, 들어가면 잠금 화면.
  *                             한 번 열면 이 기기에 출입증을 기억해요 (방장 책상 → 이 기기에서 잠그기).
+ *  방장 · 부방장              방마다. 로그인 대신 "열쇠"(VM-ABCD-EFGH-JKLM)를 이 기기에 기억해요.
+ *                             새 방을 꽂은 사람 · 방장 없는 방을 맡은 사람이 방장. 방장은 부방장 열쇠를 만들어 카톡으로 보내요.
+ *                             열쇠는 만들 때 한 번만 보여 줘요(열쇠 카드). 휴대폰을 바꾸면 방장 책상 → 방장 열쇠 넣기.
  * =================================================================== */
 
 const api = createApi(window.BAND_API_URL);
@@ -53,11 +56,15 @@ const st = {
   lastSugg: null,
   pastOpen: {},
   kakaoOpen: false,
-  adminKey: (() => { try { return sessionStorage.getItem('jamiro-admin') || ''; } catch (e) { return ''; } })(),
-  adminSugg: null,
   locked: null,      // 잠긴 방 문 앞이면 { stale?, out?, msg? }
 };
-api.adminKey = st.adminKey;
+try { sessionStorage.removeItem('jamiro-admin'); } catch (e) { /* 예전 방장 비밀번호 흔적 지우기 */ }
+
+/* 방장 · 부방장: 이 기기가 지금 방에서 누구인가 (열쇠는 api 가 방마다 기억) */
+const ROLE_NAME = { owner: '방장', vice: '부방장', master: '마스터' };
+const myRole = (id) => api.role(id || api.currentRoom);
+const isMgr = () => !!myRole();
+const isBoss = () => ['owner', 'master'].includes(myRole()); // 부방장 지정·열쇠 바꾸기·방 닫기
 
 /* =================================================================== 체험 모드 전용: 예시 곡 · 번개 투표 열기
  * 실제 데이터에는 절대 들어가지 않아요. 이 브라우저 안에서만, 화면에만 겹쳐 보여요. */
@@ -267,14 +274,17 @@ const songCover = (s) => songCoverBase(s) + (s.cover ? photoCover(s.cover, songT
 /* 사진 제목이 아래에 있으면 선반 쪽지(hype)를 위로 */
 const titleLow = (c) => !!(c && c.meta && c.meta.title !== false && c.meta.pos === 'bottom');
 
-/* 누가 꾸밀 수 있나: 체험 모드는 이 기기 누구나(방 판·예시 판·내가 올린 곡), 서버는 방장 또는 곡 올린 사람 */
-const canDecorRoom = () => !LIVE || !!st.adminKey;
-const canDecorSong = (s) => !!s && (s.ex ? !LIVE : (!!s.mine || (LIVE && !!st.adminKey)));
+/* 누가 꾸밀 수 있나: 방 판은 방장·부방장, 곡 판은 올린 사람 또는 방장·부방장 (체험 모드의 예시 판은 누구나) */
+const canDecorRoom = () => isMgr();
+const canDecorSong = (s) => !!s && (s.ex ? !LIVE : (!!s.mine || isMgr()));
+/** 방장·부방장 꼬리표: 작은 판(검은 홈 + 라벨 색) + 글자 */
+const roleTag = (role, hex, sm) => (role ? '<span class="role-tag ' + role + (sm ? ' sm' : '') + '" style="--rc:' + (hex || ROOM_COLORS.orange) + '"><i aria-hidden="true"></i>' + ROLE_NAME[role] + '</span>' : '');
 const decorTag = (t, id, label) => '<button type="button" class="decor-tag" data-act="decor" data-t="' + t + '"' + (id ? ' data-id="' + esc(id) + '"' : '') + ' aria-label="' + esc(label) + '"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l4.2-1 10-10a2.1 2.1 0 0 0-3-3l-10 10z"/><path d="M13.5 7.5l3 3"/></svg>LP 꾸미기</button>';
 
 /* =================================================================== 자물쇠: 비닐 포장 + 봉인 스티커 (평평한 색면·선으로만) */
 
 const LOCK_ICON = '<svg class="ic-lock" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/><rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M12 14.6v2.2"/></svg>';
+const KEY_ICON = '<svg class="ic-key" viewBox="0 0 24 24" aria-hidden="true"><circle cx="7.5" cy="12" r="3.8"/><path d="M11.3 12H21M17.6 12v3.2M20.6 12v2.4"/></svg>';
 let sealN = 0;
 /** 비닐 포장: 비스듬한 빛 띠 두 줄 + 가장자리 반짝임 + 모서리 주름 */
 const wrapHtml = () => '<svg class="seal-wrap" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">' +
@@ -343,7 +353,7 @@ function closeSheet() {
 const sheetOpen = () => !$('#scrim').hidden;
 const sheetHead = (title, sub) => '<div class="sh-head"><h2 id="sheetTitle">' + esc(title) + '</h2><button type="button" class="textbtn" data-act="close">닫기</button></div>' + (sub ? '<p class="sh-sub">' + sub + '</p>' : '');
 
-$('#scrim').addEventListener('click', (e) => { if (e.target.id === 'scrim' && !$('#sheet').classList.contains('sheet-ed')) closeSheet(); }); // 꾸미는 중엔 바깥을 눌러도 안 닫혀요
+$('#scrim').addEventListener('click', (e) => { if (e.target.id === 'scrim' && !$('#sheet').classList.contains('sheet-ed') && !$('#sheet').classList.contains('sheet-key')) closeSheet(); }); // 꾸미는 중·열쇠 카드는 바깥을 눌러도 안 닫혀요
 $('#bsWrap').addEventListener('click', (e) => { if (e.target.id === 'bsWrap') closeSong(); });
 function trapTab(e, box) {
   const f = $$('button,input,select,textarea,a[href]', box).filter((x) => !x.disabled && x.offsetParent !== null);
@@ -363,10 +373,10 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-function copyText(text, what) {
+function copyText(text, what, done) {
   const fallback = () => openSheet(sheetHead('직접 복사해 주세요', '자동 복사가 막혀 있어요. 아래 글을 길게 눌러 복사하세요.') + '<textarea class="copybox" readonly>' + esc(text) + '</textarea>', (sh) => { const ta = sh.querySelector('textarea'); ta.focus(); ta.select(); });
   try {
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => toast(josa(what, '을/를') + ' 복사했어요. 카톡에 붙여 주세요'), fallback);
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => toast(done || josa(what, '을/를') + ' 복사했어요. 카톡에 붙여 주세요'), fallback);
     else fallback();
   } catch (e) { fallback(); }
 }
@@ -384,9 +394,7 @@ async function act(action, payload, optimistic, opts = {}) {
   st.inflight++;
   spin(true);
   try {
-    const body = { ...payload };
-    if (opts.admin && st.adminKey) body.adminKey = st.adminKey;
-    const res = await api.send(action, body);
+    const res = await api.send(action, { ...payload }); // 방장·부방장 열쇠는 api 가 실어 보낸다
     if (api.currentRoom !== roomId) { setTimeout(() => refresh(), 0); return true; }
     if (res && res.room) setRoom(res.room, true);
     if (opts.ok) opts.ok(res);
@@ -396,9 +404,9 @@ async function act(action, payload, optimistic, opts = {}) {
     if (e.code === 'no_room') { toast(errorText(e), 'error'); goShelf(); return false; }
     if (e.code === 'locked') { showLocked({ stale: !!e.stale }); return false; }
     st.room = snap;
+    if (e.keyDropped) { keyLost(); return false; }
     renderRoomAll();
     toast(errorText(e), 'error');
-    if (e.code === 'bad_key') adminOff();
     if (['taken', 'not_found', 'name_taken', 'not_owner'].includes(e.code)) setTimeout(() => refresh(), 50);
     return false;
   } finally {
@@ -441,7 +449,8 @@ async function refresh(manual) {
     st.err = null; st.stale = false;
     setRoom(room);
     renderNet();
-    if (manual) toast('최신 상태로 불러왔어요');
+    if (api.keyDropped) keyLost();
+    else if (manual) toast('최신 상태로 불러왔어요');
   } catch (e) {
     if (api.currentRoom !== roomId) { setTimeout(() => refresh(), 0); return; }
     if (e.code === 'no_room') { toast(errorText(e), 'error'); goShelf(); return; }
@@ -511,7 +520,7 @@ function enterRoom(id) {
   st.view = 'room';
   if (changed || !st.room) {
     st.room = null; st.loaded = false; st.err = null; st.stale = false; st.locked = null;
-    st.adminSugg = null; st.ev = ''; st.q = ''; st.pastOpen = {};
+    st.ev = ''; st.q = ''; st.pastOpen = {};
   }
   renderChrome();
   if (st.room) renderRoomAll(); else skeleton();
@@ -594,7 +603,7 @@ function renderShelf() {
   } else if (!st.rooms) {
     h += '<ul class="shelf" aria-busy="true" aria-label="선반 불러오는 중">' + '<li class="shelf-i sk-i"><span class="lp"><span class="lp-disc">' + disc('#CFC3B2') + '</span><span class="lp-sleeve sk-sleeve"></span></span><span class="sk" style="width:60%"></span></li>'.repeat(2) + '</ul>';
   } else if (!st.rooms.length) {
-    h += '<div class="quiet-box"><p class="hand">아직 꽂힌 판이 없어요</p><p>방장이 첫 합주방을 만들면 여기 판이 꽂혀요.</p></div><ul class="shelf">' + addRoomLi() + '</ul>';
+    h += '<div class="quiet-box"><p class="hand">아직 꽂힌 판이 없어요</p><p>첫 합주방을 꽂으면 여기 판이 생기고, 꽂은 사람이 방장이 돼요.</p></div><ul class="shelf">' + addRoomLi() + '</ul>';
   } else {
     h += '<ul class="shelf">' + st.rooms.map((r, i) => {
       const last = r.id === api.currentRoom;
@@ -604,47 +613,53 @@ function renderShelf() {
         return '<li class="shelf-i" style="--i:' + i + '"><a class="lp sealed" href="' + roomHash(r.id) + '" aria-label="' + esc(r.name + ' 판 꺼내기. 잠긴 방' + (open ? ', 이 기기는 열려 있어요' : ', 비밀번호가 필요해요')) + '">' +
           '<span class="lp-disc">' + disc(roomHex(r), r.name + ' · ' + catNo(r) + ' · ', 'r' + i) + '</span>' +
           '<span class="lp-sleeve">' + roomCoverBase(r) + wrapHtml() + hype(r) + '</span>' + sealSticker() + '</a>' +
-          '<p class="lp-cap"><span class="lp-name">' + esc(r.name) + '</span>' + (open ? '<span class="lp-lock">' + LOCK_ICON + '이 기기는 열려 있어요</span>' : '<span class="lp-sub">' + esc(r.subtitle || '') + '</span>') + '</p></li>';
+          '<p class="lp-cap"><span class="lp-name">' + esc(r.name) + '</span>' + (open ? '<span class="lp-lock">' + LOCK_ICON + '이 기기는 열려 있어요</span>' : '<span class="lp-sub">' + esc(r.subtitle || '') + '</span>') + roleTag(myRole(r.id), roomHex(r), true) + '</p></li>';
       }
       return '<li class="shelf-i" style="--i:' + i + '"><a class="lp" href="' + roomHash(r.id) + '" aria-label="' + esc(r.name + ' 판 꺼내기. ' + (r.next ? (r.next.date ? '다음 합주 ' + mdK(r.next.date) : '날짜 정하는 중') : '') + ', 곡 ' + (r.songs || 0) + ', 확정 ' + (r.confirmed || 0) + (r.next && r.next.date ? ', 갈게요 ' + (r.going || 0) : '')) + '">' +
         '<span class="lp-disc">' + disc(roomHex(r), r.name + ' · ' + catNo(r) + ' · ', 'r' + i) + '</span>' +
         '<span class="lp-sleeve' + (titleLow(r.cover) ? ' hype-up' : '') + '">' + roomCover(r) + hype(r) + '</span></a>' +
-        '<p class="lp-cap"><span class="lp-name">' + esc(r.name) + '</span>' + (last ? '<span class="lp-last">지난번에 꺼낸 판</span>' : '<span class="lp-sub">' + esc(r.subtitle || '') + '</span>') + '</p></li>';
+        '<p class="lp-cap"><span class="lp-name">' + esc(r.name) + '</span>' + (last ? '<span class="lp-last">지난번에 꺼낸 판</span>' : '<span class="lp-sub">' + esc(r.subtitle || '') + '</span>') + roleTag(myRole(r.id), roomHex(r), true) + '</p></li>';
     }).join('') + addRoomLi() + '</ul>';
   }
   h += '</div>';
+  h += installCard();
   h += signoff();
   v.innerHTML = h;
 }
 
 function addRoomLi() {
-  return '<li class="shelf-i shelf-add"><button type="button" class="add-room" data-act="add-room"><span class="ar-sleeve" aria-hidden="true"><i></i></span><span class="ar-t"><b>새 방 판 꽂기</b><span>방장만 · 이름과 색을 정하면 선반에 꽂혀요</span></span></button></li>';
+  return '<li class="shelf-i shelf-add"><button type="button" class="add-room" data-act="add-room"><span class="ar-sleeve" aria-hidden="true"><i></i></span><span class="ar-t"><b>새 방 판 꽂기</b><span>누구나 · 꽂은 사람이 그 방 방장이 돼요</span></span></button></li>';
 }
 
 function addRoomSheet() {
-  openSheet(sheetHead('새 방 판 꽂기', '합주방을 하나 더 만들어요. 판 커버는 이름과 색으로 자동으로 찍혀요.') +
+  openSheet(sheetHead('새 방 판 꽂기', '합주방을 하나 더 만들어요. 판 커버는 이름과 색으로 자동으로 찍히고, 꽂은 사람이 이 방 방장이 돼요.') +
     '<form id="roomAddF" novalidate>' +
     '<div class="field"><label for="raN">방 이름</label><input id="raN" maxlength="20" required placeholder="예: 뮤즈방" autofocus></div>' +
     '<div class="field"><label for="raS">한 줄 소개</label><input id="raS" maxlength="30" placeholder="자미로콰이 커버 밴드방"></div>' +
     '<fieldset class="swatches"><legend>판 색</legend>' + Object.keys(ROOM_COLORS).map((c, i) => '<label><input type="radio" name="raC" value="' + c + '"' + (i === 0 ? ' checked' : '') + '><span style="--sw:' + ROOM_COLORS[c] + '">' + { orange: '오렌지', mustard: '머스터드', mint: '민트', lavender: '라벤더' }[c] + '</span></label>').join('') + '</fieldset>' +
     '<div class="ra-lock">' + pwField('raL', LOCK_ICON + '자물쇠 <small>선택 · ' + LOCK_MIN + '~' + LOCK_MAX + '자</small>', { max: LOCK_MAX, ph: '비워 두면 누구나 들어와요', desc: 'raLh', ac: 'new-password' }) +
     '<p class="hint" id="raLh">채우면 비밀번호를 아는 멤버만 들어와요. 선반의 판에는 봉인 스티커가 붙어요.</p></div>' +
-    (LIVE ? '<div class="field"><label for="raK">방장 비밀번호</label><input id="raK" type="password" autocomplete="current-password"></div>' : '<p class="hint">체험 모드라 이 기기 선반에만 꽂혀요.</p>') +
-    '<div class="btnrow"><button class="btn solid wide" type="submit">선반에 꽂기</button></div></form>', (sh) => {
+    '<div class="field"><label for="raO">내 닉네임 <small>방장으로 판에 적혀요</small></label><input id="raO" maxlength="12" autocomplete="nickname" value="' + esc(prefs.nick) + '" placeholder="카톡방에서 쓰는 이름"></div>' +
+    (LIVE ? '' : '<p class="hint">체험 모드라 이 기기 선반에만 꽂혀요.</p>') +
+    '<div class="btnrow"><button class="btn solid wide" type="submit">선반에 꽂고 방장 되기</button></div></form>', (sh) => {
     sh.querySelector('#roomAddF').addEventListener('submit', async (e) => {
       e.preventDefault();
       const name = $('#raN').value.trim();
       if (!name) { toast('방 이름을 적어 주세요', 'error'); return; }
       const pass = $('#raL').value.trim();
       if (pass && (pass.length < LOCK_MIN || pass.length > LOCK_MAX)) { toast('자물쇠 비밀번호는 ' + LOCK_MIN + '~' + LOCK_MAX + '자로 정해 주세요', 'error'); $('#raL').focus(); return; }
+      const ownerName = $('#raO').value.trim();
+      if (!ownerName) { toast('방장으로 적힐 닉네임을 적어 주세요', 'error'); $('#raO').focus(); return; }
       const btn = sh.querySelector('button[type=submit]');
       btn.disabled = true;
       try {
-        const res = await api.send('addRoom', { key: LIVE ? $('#raK').value : '', name, subtitle: $('#raS').value.trim(), color: (sh.querySelector('input[name=raC]:checked') || {}).value || 'orange', pass });
+        const res = await api.send('addRoom', { name, ownerName, subtitle: $('#raS').value.trim(), color: (sh.querySelector('input[name=raC]:checked') || {}).value || 'orange', pass });
         st.rooms = res.rooms || st.rooms;
+        if (!prefs.nick) { prefs.nick = ownerName; savePrefs(); }
         closeSheet();
-        if (st.view === 'shelf') renderShelf(); else location.hash = '#shelf';
-        toast(pass ? name + ' 판에 자물쇠를 채워 꽂았어요' : josa(name, '을/를') + ' 선반에 꽂았어요');
+        // 새 방으로 들어가서 방장 열쇠 카드를 한 번 보여 준다
+        location.hash = roomHash(res.info.id);
+        showKey({ key: res.ownerKey, role: 'owner', room: res.info, name: ownerName, fresh: pass ? '판에 자물쇠를 채워 꽂았어요' : '판을 선반에 꽂았어요' });
       } catch (err) {
         btn.disabled = false;
         toast(errorText(err), 'error');
@@ -685,7 +700,7 @@ function releaseHtml() {
   h += '<p class="kicker">' + (e && e.name && e.name !== '다음 합주' ? esc(e.name) : '다음 합주') + '</p>';
   if (!e) {
     h += '<h1 id="h-release" class="rl-date tbd"><span class="num">?.??</span><span class="rl-wd">날짜를 정하는 중이에요</span></h1>';
-    h += '<p class="rl-meta">합주가 정해지면 여기에 큰 날짜가 찍혀요.</p></section>';
+    h += '<p class="rl-meta">합주가 정해지면 여기에 큰 날짜가 찍혀요.</p>' + crewLine() + '</section>';
     return h;
   }
   if (e.date) {
@@ -696,6 +711,7 @@ function releaseHtml() {
     h += '<h1 id="h-release" class="rl-date tbd"><span class="num rl-big">?.??</span><span class="rl-wd">날짜를<br>정하는 중</span></h1>';
   }
   h += '<dl class="rl-meta"><div><dt>장소</dt><dd>' + esc(e.place || '미정') + '</dd></div><div><dt>시간</dt><dd>' + esc(e.time || '미정') + '</dd></div>' + (e.status ? '<div><dt>상태</dt><dd>' + esc(e.status) + '</dd></div>' : '') + '</dl>';
+  h += crewLine();
   if (e.date && !isPast(e.date)) {
     h += '<div class="rl-rsvp"><p class="q">이 날 올 수 있어요?' + (prefs.nick ? '' : '<span>누르면 닉네임부터 물어봐요</span>') + '</p>' + rsvpHtml(e.date) + '</div>';
   } else {
@@ -705,6 +721,14 @@ function releaseHtml() {
   if (nt) h += '<blockquote class="liner"><p class="liner-k">' + +nt.month.slice(5) + '월 공지</p><p>' + esc(nt.text) + '</p></blockquote>';
   h += '</section>';
   return h;
+}
+
+/** 앞면 크레딧 한 줄: 방장 OOO · 부방장 OOO (방장이 없으면 맡으러 가는 길) */
+function crewLine() {
+  const r = info();
+  if (!r.hasOwner) return '<p class="rl-crew none"><span>아직 방장이 없는 판이에요</span><a href="' + roomHash(null, 'desk') + '">방장 되기</a></p>';
+  return '<p class="rl-crew"><span class="rc-i">방장 <b>' + esc(r.ownerName) + '</b></span>' + (r.viceName ? '<span class="rc-i">부방장 <b>' + esc(r.viceName) + '</b></span>' : '') +
+    (isMgr() ? roleTag(myRole(), roomHex(r), true) : '') + '</p>';
 }
 
 function guideHtml() {
@@ -897,7 +921,6 @@ function gigsHtml(arc) {
 }
 
 function suggestionsView() {
-  if (st.adminSugg) return st.adminSugg.map((s) => ({ ...s, priv: s.private }));
   const pub = (R().suggestions || []).map((s) => ({ ...s, priv: false }));
   const mine = (prefs.mySugg || []).filter((s) => (s.room || 'jamiro') === api.currentRoom).map((s) => ({ ...s, priv: true }));
   return [...pub, ...mine].sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, 30);
@@ -930,55 +953,100 @@ function deskHtml() {
   const th = getTheme();
   let h = '<section class="sec desk" id="desk" aria-labelledby="h-desk"><div class="sec-h"><p class="kicker">설정</p><h2 id="h-desk">방장 책상</h2></div>';
   h += '<div class="desk-row"><span>화면</span><div class="seg3" role="group" aria-label="화면 테마">' + THEMES.map((t) => '<button type="button" data-act="theme" data-t="' + t + '" aria-pressed="' + (th === t) + '">' + TNAME[t] + '</button>').join('') + '</div></div>';
+  if (!isStandalone()) h += '<div class="desk-row"><span>앱으로 설치<small>홈 화면에 아이콘이 생겨요</small></span><button type="button" class="btn" data-act="install">설치하기</button></div>';
   h += '<div class="desk-row"><span>처음 안내</span><button type="button" class="textbtn" data-act="guide-again">이용 안내 다시 보기</button></div>';
-  if (info().locked && api.hasPass()) {
+  if (info().locked && api.hasPass() && !isMgr()) {
     h += '<div class="desk-row desk-lock"><span class="dl-l">' + LOCK_ICON + '<span>잠긴 방<small>이 기기는 비밀번호를 기억하고 있어요</small></span></span>' +
       '<button type="button" class="btn" data-act="lock-out">이 기기에서 잠그기</button></div>';
   }
-  if (canDecorRoom()) {
-    const r = info();
-    h += '<div class="desk-row desk-cover"><span class="dc-l"><span class="dc-sleeve">' + roomCover(r) + '</span><span>판 커버<small>' + (r.cover ? '우리 사진이 붙어 있어요' : '이름과 색으로 찍은 기본 커버예요') + (LIVE ? '' : ' · 이 기기에만 저장돼요') + '</small></span></span>' +
-      '<button type="button" class="btn" data-act="decor" data-t="room">LP 꾸미기</button></div>';
-  }
+  h += crewCard();
+  if (isMgr()) h += managerTools();
   if (!LIVE) {
     const f = flashEvent(), o = flashOverride();
-    h += '<div class="desk-box"><p class="desk-k">체험용 방장 도구</p><p class="hint">체험 모드는 서버가 없어서 공지·합주 정보 저장이 꺼져 있어요. 대신 이 기기 화면에서만 아래를 해 볼 수 있어요.</p>' +
+    h += '<div class="desk-box"><p class="desk-k">체험 모드 도구</p><p class="hint">이 기기 화면에서만 바뀌어요.</p>' +
       '<div class="desk-row"><span>예시 곡</span><button type="button" class="btn" data-act="ex-toggle-btn" aria-pressed="' + !!ex.on + '">' + (ex.on ? '예시 곡 숨기기' : '예시 곡 보기') + '</button></div>' +
       (f && !(R().events.find((x) => x.kind === 'flash') || {}).voteFrom ? '<div class="desk-row"><span>번개 투표</span><button type="button" class="btn" data-act="demo-flash" aria-pressed="' + !!o + '">' + (o ? '투표 닫기' : '다음 두 달 투표 열기') + '</button></div>' : '') +
-      lockForm() + '</div>';
-  } else if (!st.adminKey) {
-    h += '<form id="adF" class="inline-form"><div class="field"><label for="adP">방장 비밀번호</label><input id="adP" type="password" autocomplete="current-password"></div><button class="btn" type="submit">들어가기</button></form><p class="hint" id="adMsg" role="status"></p>';
-  } else {
-    h += adminForms();
+      '</div>';
   }
   return h + '</section>';
 }
 
-function adminForms() {
+/** 판 크레딧: 이 방 방장·부방장, 그리고 이 기기의 자리 (열쇠가 있으면 꼬리표, 없으면 열쇠 넣기 · 방장 되기) */
+function crewCard() {
+  const r = info(), role = myRole(), hex = roomHex(r);
+  let h = '<div class="crew" style="--rc:' + hex + '"><div class="crew-h"><h3>' + esc(r.name) + ' 크레딧</h3>' + roleTag(role, hex) + '</div>';
+  h += '<ol class="crew-l">' +
+    '<li><span class="crew-r">방장</span><span class="crew-dots" aria-hidden="true"></span>' + (r.hasOwner ? '<b>' + esc(r.ownerName) + '</b>' : '<span class="crew-none">비어 있어요</span>') + '</li>' +
+    '<li><span class="crew-r">부방장</span><span class="crew-dots" aria-hidden="true"></span>' + (r.viceName ? '<b>' + esc(r.viceName) + '</b>' : '<span class="crew-none">없어요</span>') + '</li></ol>';
+  if (role) {
+    h += '<p class="hint crew-note">' + (role === 'master' ? '마스터 열쇠로 들어와 있어요. 이 방에서 방장처럼 할 수 있어요.'
+      : '이 기기에 <b>' + ROLE_NAME[role] + ' 열쇠</b>가 있어요. 휴대폰을 바꾸면 새 기기에서 열쇠를 다시 넣어 주세요.') + '</p>';
+    return h + '</div>';
+  }
+  if (!r.hasOwner) {
+    h += '<div class="crew-claim"><p><b>아직 방장이 없는 판이에요.</b> 먼저 맡는 한 사람이 방장이 돼요. 방장은 합주 날짜·공지·자물쇠를 정하고 부방장을 둘 수 있어요.</p>' +
+      '<button type="button" class="btn solid" data-act="claim-room">이 방 방장 되기</button></div>';
+  } else {
+    h += '<p class="hint crew-note">합주 날짜·공지·자물쇠는 방장과 부방장이 정해요. 바꾸고 싶은 게 있으면 방장에게 말해 주세요.</p>';
+  }
+  h += '<details class="crew-key"' + (st.keyOpen ? ' open' : '') + ' id="crewKeyD"><summary>' + KEY_ICON + '방장 열쇠 넣기</summary>' +
+    '<form id="keyF" class="key-f" novalidate><div class="field"><label for="keyIn">열쇠 <small>방장이 보낸 카톡을 통째로 붙여도 돼요</small></label>' +
+    '<input id="keyIn" class="key-in" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="400" placeholder="VM-XXXX-XXXX-XXXX" aria-describedby="keyMsg"></div>' +
+    '<button class="btn solid" type="submit">열쇠 넣기</button></form>' +
+    '<p class="hint" id="keyMsg" role="status">휴대폰을 바꿨거나 방장에게 부방장 열쇠를 받았다면 여기에 넣어 주세요.</p></details>';
+  return h + '</div>';
+}
+
+/** 방장·부방장 도구: 합주 정보 · 공지 · 판 정보 · 커버 · 자물쇠 · (방장) 부방장 · 열쇠 · 방 닫기 */
+function managerTools() {
   const months = [];
   const base = today();
   for (let i = -1; i < 14; i++) months.push(iso(new Date(base.getFullYear(), base.getMonth() + i, 1)).slice(0, 7));
   const evs = R().events;
   const e0 = evs.find((x) => x.id === st.adEv) || evs[0] || {};
   const am = st.adMonth || todayIso().slice(0, 7);
-  return '<p class="hint">관리자로 들어와 있어요. 모든 곡 내리기와 모든 자리 비우기를 할 수 있어요. <button type="button" class="textbtn" data-act="admin-out">나가기</button></p>' +
-    '<div class="adform">' + lockForm() + '</div>' +
-    '<form id="ntF" class="adform"><h3>달별 공지</h3><div class="field"><label for="ntM">달</label><div class="select"><select id="ntM">' + months.map((m) => '<option value="' + m + '"' + (m === am ? ' selected' : '') + '>' + m.slice(0, 4) + '년 ' + +m.slice(5) + '월</option>').join('') + '</select></div></div>' +
-    '<div class="field"><label for="ntT">공지 내용 <small>비우고 저장하면 지워져요</small></label><textarea id="ntT" maxlength="1000">' + esc((R().notices || {})[am] || '') + '</textarea></div><button class="btn solid" type="submit">공지 저장</button></form>' +
-    '<form id="evF" class="adform"><h3>합주 정보</h3><div class="field"><label for="evI">합주</label><div class="select"><select id="evI">' + evs.map((x) => '<option value="' + esc(x.id) + '"' + (x.id === e0.id ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') + '</select></div></div>' +
+  const r = info(), boss = isBoss();
+  let h = '<div class="mgr">';
+  h += '<form id="evF" class="adform"><h3>합주 정보</h3><div class="field"><label for="evI">합주</label><div class="select"><select id="evI">' + evs.map((x) => '<option value="' + esc(x.id) + '"' + (x.id === e0.id ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') + '</select></div></div>' +
     (e0.kind === 'flash'
       ? '<div class="field"><label for="evVF">투표 시작 달</label><input id="evVF" type="month" value="' + esc(e0.voteFrom || '') + '"></div><div class="field"><label for="evVT">투표 끝 달</label><input id="evVT" type="month" value="' + esc(e0.voteTo || '') + '"></div>'
       : '<div class="field"><label for="evD">날짜 <small>비우면 날짜를 정하는 중으로 보여요</small></label><input id="evD" type="date" value="' + esc(e0.date || '') + '"></div>') +
     '<div class="field"><label for="evT">시간</label><input id="evT" maxlength="30" value="' + esc(e0.time || '') + '"></div>' +
     '<div class="field"><label for="evP">장소</label><input id="evP" maxlength="40" value="' + esc(e0.place || '') + '"></div>' +
     '<div class="field"><label for="evS">상태</label><input id="evS" maxlength="30" value="' + esc(e0.status || '') + '"></div><button class="btn solid" type="submit">합주 정보 저장</button></form>';
+  h += '<form id="ntF" class="adform"><h3>달별 공지</h3><div class="field"><label for="ntM">달</label><div class="select"><select id="ntM">' + months.map((m) => '<option value="' + m + '"' + (m === am ? ' selected' : '') + '>' + m.slice(0, 4) + '년 ' + +m.slice(5) + '월</option>').join('') + '</select></div></div>' +
+    '<div class="field"><label for="ntT">공지 내용 <small>비우고 저장하면 지워져요</small></label><textarea id="ntT" maxlength="1000">' + esc((R().notices || {})[am] || '') + '</textarea></div><button class="btn solid" type="submit">공지 저장</button></form>';
+  h += '<form id="reF" class="adform" novalidate><h3>판 정보</h3>' +
+    '<div class="desk-row desk-cover"><span class="dc-l"><span class="dc-sleeve">' + roomCover(r) + '</span><span>판 커버<small>' + (r.cover ? '우리 사진이 붙어 있어요' : '이름과 색으로 찍은 기본 커버예요') + '</small></span></span>' +
+    '<button type="button" class="btn" data-act="decor" data-t="room">LP 꾸미기</button></div>' +
+    '<div class="field"><label for="reN">방 이름</label><input id="reN" maxlength="20" value="' + esc(r.name) + '"></div>' +
+    '<div class="field"><label for="reS">한 줄 소개</label><input id="reS" maxlength="30" value="' + esc(r.subtitle || '') + '"></div>' +
+    '<fieldset class="swatches"><legend>판 색</legend>' + Object.keys(ROOM_COLORS).map((c) => '<label><input type="radio" name="reC" value="' + c + '"' + (c === r.color ? ' checked' : '') + '><span style="--sw:' + ROOM_COLORS[c] + '">' + COLOR_NAME[c] + '</span></label>').join('') + '</fieldset>' +
+    '<button class="btn solid" type="submit">판 정보 저장</button></form>';
+  h += '<div class="adform">' + lockForm() + '</div>';
+  if (boss) {
+    h += '<form id="viceF" class="adform vice-f" novalidate><h3>부방장</h3>' +
+      '<p class="hint">' + (r.viceName ? '지금 부방장은 <b>' + esc(r.viceName) + '</b> 님이에요. 열쇠를 새로 만들면 예전 열쇠는 바로 멈춰요.' : '부방장은 방장처럼 합주 정보·공지·자물쇠를 바꿀 수 있어요. 부방장 지정과 방 닫기만 방장 몫이에요.') + '</p>' +
+      '<div class="field"><label for="viceN">부방장 닉네임</label><input id="viceN" maxlength="12" autocomplete="off" value="' + esc(r.viceName || '') + '" placeholder="카톡방에서 쓰는 이름"></div>' +
+      '<div class="btnrow"><button class="btn solid" type="submit">' + (r.viceName ? '부방장 열쇠 새로 만들기' : '부방장 열쇠 만들기') + '</button>' + (r.viceName ? '<button type="button" class="btn" data-act="vice-off">부방장 해제</button>' : '') + '</div></form>';
+  }
+  h += '<div class="adform keys"><h3>열쇠</h3>' +
+    (myRole() !== 'master' ? '<div class="desk-row"><span>' + (myRole() === 'owner' ? '내 방장 열쇠' : '내 부방장 열쇠') + '<small>' + (myRole() === 'owner' ? '잃어버렸거나 남이 봤다면 새로 만들어요' : '다른 기기로 옮기려면 방장에게 새로 받아요') + '</small></span>' +
+      (myRole() === 'owner' ? '<button type="button" class="btn" data-act="rekey">새로 만들기</button>' : '') + '</div>'
+      : '<div class="desk-row"><span>방장 열쇠 다시 발급<small>방장이 열쇠를 잃었을 때. 예전 열쇠는 멈춰요</small></span><button type="button" class="btn" data-act="rekey">다시 발급</button></div>') +
+    '<div class="desk-row"><span>이 기기<small>열쇠를 빼면 이 기기에서 방장 도구가 닫혀요</small></span><button type="button" class="btn" data-act="key-drop">이 기기에서 열쇠 빼기</button></div>' +
+    (boss ? '<div class="desk-row danger"><span>방 닫기<small>선반에서 내려요. 기록은 시트에 남아요</small></span><button type="button" class="btn" data-act="room-close">판 내리기</button></div>' : '') +
+    '</div>';
+  return h + '</div>';
 }
 
-/** 방장 책상: 자물쇠 걸기 · 바꾸기 · 떼기 (서버는 방장, 체험 모드는 이 기기) */
+const COLOR_NAME = { orange: '오렌지', mustard: '머스터드', mint: '민트', lavender: '라벤더' };
+
+/** 방장 책상: 자물쇠 걸기 · 바꾸기 · 떼기 (방장·부방장) */
 function lockForm() {
   const on = !!info().locked;
   return '<form id="lkSetF" class="lockset" novalidate><h3>' + LOCK_ICON + '자물쇠</h3>' +
-    '<p class="hint ls-state">' + (on ? '<b>잠겨 있어요.</b> 비밀번호를 아는 멤버만 들어와요. 바꾸면 멤버 기기에 기억된 비밀번호도 풀려서 다시 물어봐요.' : '<b>열려 있어요.</b> 비밀번호를 걸면 선반의 판에 봉인 스티커가 붙고 숫자·사진이 가려져요.') + (LIVE ? '' : ' 체험 모드라 이 기기 선반에만 걸려요.') + '</p>' +
+    '<p class="hint ls-state">' + (on ? '<b>잠겨 있어요.</b> 비밀번호를 아는 멤버만 들어와요. 바꾸면 멤버 기기에 기억된 비밀번호도 풀려서 다시 물어봐요. 방장·부방장은 열쇠로 그냥 들어와요.' : '<b>열려 있어요.</b> 비밀번호를 걸면 선반의 판에 봉인 스티커가 붙고 숫자·사진이 가려져요.') + (LIVE ? '' : ' 체험 모드라 이 기기 선반에만 걸려요.') + '</p>' +
     pwField('lkNew', on ? '새 비밀번호' : '방 비밀번호', { max: LOCK_MAX, ph: LOCK_MIN + '~' + LOCK_MAX + '자', ac: 'new-password' }) +
     '<div class="btnrow ls-btns"><button class="btn solid" type="submit">' + (on ? '비밀번호 바꾸기' : '자물쇠 채우기') + '</button>' + (on ? '<button type="button" class="btn" data-act="lock-off">자물쇠 떼기</button>' : '') + '</div></form>';
 }
@@ -986,13 +1054,12 @@ function lockForm() {
 async function setLock(pass) {
   spin(true);
   try {
-    await api.send('setLock', { key: st.adminKey, pass });
+    await api.send('setLock', { pass });
     st.rooms = null; // 선반도 새로
     if (!pass) toast('자물쇠를 뗐어요. 이제 누구나 들어올 수 있어요');
     return true;
   } catch (e) {
-    toast(errorText(e), 'error');
-    if (e.code === 'bad_key') adminOff();
+    if (e.keyDropped) keyLost(); else toast(errorText(e), 'error');
     return false;
   } finally {
     spin(false);
@@ -1105,7 +1172,6 @@ async function tryDoor() {
 
 function lockOut() {
   api.forget();
-  if (st.adminKey) { st.adminKey = ''; api.adminKey = ''; st.adminSugg = null; try { sessionStorage.removeItem('jamiro-admin'); } catch (e) { /* 무시 */ } }
   showLocked({ out: true });
   window.scrollTo(0, 0);
   toast('이 기기에서 잠갔어요');
@@ -1153,7 +1219,7 @@ function renderRoom() {
 
   Object.entries(keep).forEach(([id, v]) => {
     const x = document.getElementById(id);
-    if (!x || !box.contains(x) || ['ntM', 'ntT', 'evI', 'evD', 'evVF', 'evVT', 'evT', 'evP', 'evS', 'lkNew'].includes(id)) return;
+    if (!x || !box.contains(x) || ['ntM', 'ntT', 'evI', 'evD', 'evVF', 'evVT', 'evT', 'evP', 'evS', 'lkNew', 'reN', 'reS', 'viceN', 'keyIn'].includes(id)) return;
     if (x.type === 'checkbox') x.checked = v; else if (x.type !== 'search') x.value = v;
   });
   const row2 = $('#crateRow');
@@ -1188,9 +1254,8 @@ function mountRoomForms() {
     btn.disabled = false;
     if (!ok) return;
     inp.value = '';
-    const then = LIVE ? '멤버들에게 ' + (was ? '새 ' : '') + '비밀번호를 알려 주세요' : '체험 모드라 이 기기도 멤버처럼 다시 물어봐요';
-    toast((was ? '비밀번호를 바꿨어요. ' : '자물쇠를 채웠어요. ') + then);
-    refresh(); // 방장(서버)은 그대로, 체험 모드는 이 기기도 멤버처럼 다시 물어봐요
+    toast((was ? '비밀번호를 바꿨어요. ' : '자물쇠를 채웠어요. ') + '멤버들에게 ' + (was ? '새 ' : '') + '비밀번호를 알려 주세요');
+    refresh(); // 방장·부방장은 열쇠로 그대로 들어와 있어요
   });
   const sgF = $('#sgF');
   if (sgF) sgF.addEventListener('submit', (e) => {
@@ -1208,22 +1273,64 @@ function mountRoomForms() {
       },
     });
   });
-  const adF = $('#adF');
-  if (adF) adF.addEventListener('submit', async (e) => {
+  const keyF = $('#keyF');
+  if (keyF) keyF.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const inp = $('#adP'), key = inp.value, msg = $('#adMsg');
-    if (!key) { msg.textContent = '비밀번호를 적어 주세요.'; return; }
-    msg.textContent = '확인하고 있어요…';
+    const inp = $('#keyIn'), msg = $('#keyMsg'), btn = keyF.querySelector('button[type=submit]');
+    if (!inp.value.trim()) { msg.textContent = '열쇠를 붙여 주세요.'; inp.focus(); return; }
+    msg.textContent = '열쇠를 맞춰 보고 있어요…';
+    btn.disabled = true;
     try {
-      const res = await api.send('adminCheck', { key });
-      st.adminKey = key; api.adminKey = key;
-      try { sessionStorage.setItem('jamiro-admin', key); } catch (x) { /* 무시 */ }
-      st.adminSugg = (res && res.suggestions) || null;
-      renderRoom();
-      toast('관리자로 들어왔어요');
+      const role = await api.useKey(inp.value);
+      st.keyOpen = false;
+      renderRoomAll();
+      toast(ROLE_NAME[role] + ' 열쇠가 맞아요. 이 기기에서 방장 도구가 열렸어요');
+      refresh();
     } catch (err) {
-      inp.value = '';
-      msg.textContent = errorText(err);
+      btn.disabled = false;
+      inp.select();
+      msg.textContent = err.code === 'bad_key' ? '열쇠가 맞지 않아요. 다시 확인하거나 방장에게 새로 받아 주세요.' : errorText(err);
+    }
+  });
+  const crewD = $('#crewKeyD');
+  if (crewD) crewD.addEventListener('toggle', () => { st.keyOpen = crewD.open; if (crewD.open) { const i = $('#keyIn'); if (i) i.focus({ preventScroll: true }); } });
+  const reF = $('#reF');
+  if (reF) reF.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = $('#reN').value.trim();
+    if (!name) { toast('방 이름을 적어 주세요', 'error'); $('#reN').focus(); return; }
+    const btn = reF.querySelector('button[type=submit]');
+    btn.disabled = true;
+    spin(true);
+    try {
+      const res = await api.send('setRoom', { id: api.currentRoom, name, subtitle: $('#reS').value.trim(), color: (reF.querySelector('input[name=reC]:checked') || {}).value });
+      if (res.rooms) st.rooms = res.rooms;
+      renderRoomAll();
+      toast('판 정보를 저장했어요');
+    } catch (err) {
+      if (err.keyDropped) keyLost(); else toast(errorText(err), 'error');
+    } finally {
+      btn.disabled = false;
+      spin(false);
+    }
+  });
+  const viceF = $('#viceF');
+  if (viceF) viceF.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const viceName = $('#viceN').value.trim();
+    if (!viceName) { toast('부방장 닉네임을 적어 주세요', 'error'); $('#viceN').focus(); return; }
+    const btn = viceF.querySelector('button[type=submit]');
+    btn.disabled = true;
+    spin(true);
+    try {
+      const res = await api.send('setVice', { viceName });
+      renderRoomAll();
+      showKey({ key: res.viceKey, role: 'vice', room: res.info, name: viceName });
+    } catch (err) {
+      btn.disabled = false;
+      if (err.keyDropped) keyLost(); else toast(errorText(err), 'error');
+    } finally {
+      spin(false);
     }
   });
   const ntF = $('#ntF');
@@ -1232,23 +1339,91 @@ function mountRoomForms() {
     ntF.addEventListener('submit', (e) => {
       e.preventDefault();
       const month = $('#ntM').value, text = $('#ntT').value.trim();
-      act('setNotice', { key: st.adminKey, month, text }, (r) => { r.notices = r.notices || {}; if (text) r.notices[month] = text; else delete r.notices[month]; }, { ok: () => toast(+month.slice(5) + '월 공지를 저장했어요') });
+      act('setNotice', { month, text }, (r) => { r.notices = r.notices || {}; if (text) r.notices[month] = text; else delete r.notices[month]; }, { ok: () => toast(+month.slice(5) + '월 공지를 저장했어요') });
     });
     $('#evI').addEventListener('change', (e) => { st.adEv = e.target.value; renderRoom(); });
     $('#evF').addEventListener('submit', (e) => {
       e.preventDefault();
       const id = $('#evI').value, exv = R().events.find((y) => y.id === id);
-      const p = { key: st.adminKey, id, date: $('#evD') ? $('#evD').value : (exv.date || ''), time: $('#evT').value.trim(), place: $('#evP').value.trim(), status: $('#evS').value.trim() };
+      const p = { id, date: $('#evD') ? $('#evD').value : (exv.date || ''), time: $('#evT').value.trim(), place: $('#evP').value.trim(), status: $('#evS').value.trim() };
       if ($('#evVF')) { p.voteFrom = $('#evVF').value; p.voteTo = $('#evVT').value || p.voteFrom; }
       act('setEvent', p, (r) => { const x = r.events.find((y) => y.id === id); if (x) { Object.assign(x, { date: p.date, time: p.time, place: p.place, status: p.status }); if (p.voteFrom != null) Object.assign(x, { voteFrom: p.voteFrom, voteTo: p.voteTo }); } }, { ok: () => toast(josa(exv.name, '을/를') + ' 저장했어요') });
     });
   }
 }
 
-function adminOff() {
-  st.adminKey = ''; st.adminSugg = null; api.adminKey = '';
-  try { sessionStorage.removeItem('jamiro-admin'); } catch (e) { /* 무시 */ }
+/** 이 기기의 열쇠가 더 이상 맞지 않아서 api 가 잊었을 때 (방장이 새로 만들었거나 해제) */
+function keyLost() {
+  api.keyDropped = '';
   renderRoomAll();
+  toast('이 기기의 방장 열쇠가 바뀌었거나 해제됐어요. 새 열쇠를 받았다면 방장 책상에서 넣어 주세요', 'error');
+}
+
+/* =================================================================== 방장 열쇠 카드 · 방장 되기 · 묻는 시트 */
+
+let KC = null; // 지금 열쇠 카드 { text, done }
+/** 열쇠는 이때 딱 한 번 보여 줘요. o = { key, role:'owner'|'vice', room, name, fresh? } */
+function showKey(o) {
+  const r = o.room || info(), vice = o.role === 'vice', hex = roomHex(r);
+  const key = prettyKey(o.key);
+  KC = vice
+    ? { text: '[' + r.name + '] 부방장 열쇠예요\n' + key + '\n\n' + location.href.split('#')[0] + '#room-' + r.id + '/desk\n맨 아래 방장 책상 → 방장 열쇠 넣기에 붙여 주세요. 다른 사람에게는 보여 주지 마세요.', done: '부방장 열쇠를 복사했어요. ' + (o.name ? o.name + ' 님에게' : '부방장에게') + ' 카톡으로 보내 주세요' }
+    : { text: key, done: '방장 열쇠를 복사했어요. 카톡 나와의 채팅 같은 곳에 붙여 두세요' };
+  const title = vice ? '부방장 열쇠가 나왔어요' : o.fresh ? '방장이 됐어요' : '새 방장 열쇠예요';
+  const sub = vice ? esc(o.name || '부방장') + ' 님에게 이 열쇠를 카톡으로 보내 주세요. 받은 사람이 방장 책상 → 방장 열쇠 넣기에 붙이면 부방장이 돼요.'
+    : o.forOther ? esc(o.name || '방장') + ' 님에게 이 열쇠를 전해 주세요. 방장 책상 → 방장 열쇠 넣기에 붙이면 돼요.'
+    : (o.fresh ? esc(o.fresh) + '. ' : '') + '이 기기에는 열쇠를 기억해 뒀어요. 휴대폰을 바꾸거나 다른 기기에서 방장 일을 할 땐 이 열쇠가 필요해요.';
+  openSheet(sheetHead(title, sub) +
+    '<div class="keycard' + (vice ? ' vice' : '') + '" style="--rc:' + hex + '">' +
+    '<div class="kc-top"><span class="kc-disc" aria-hidden="true"></span><span class="kc-k">' + (vice ? '부방장 열쇠' : '방장 열쇠') + '</span><span class="kc-cat num">' + esc(catNo(r)) + '</span></div>' +
+    '<p class="kc-room">' + esc(r.name) + '<span> · ' + esc(o.name || '') + '</span></p>' +
+    '<p class="kc-key num" id="kcKey" aria-label="열쇠 ' + esc(key.split('').join(' ')) + '">' + esc(key) + '</p>' +
+    '<p class="kc-once">지금 한 번만 보여 드려요</p></div>' +
+    '<ul class="kc-notes">' + (vice
+      ? '<li>다시 만들면 이 열쇠는 바로 멈춰요. 잘못 보냈다면 새로 만들어 주세요.</li><li>부방장은 방장처럼 합주 정보·공지·자물쇠를 바꿀 수 있어요.</li>'
+      : '<li>카톡 나와의 채팅 같은 곳에 적어 두세요.</li><li>다른 사람에게는 보여 주지 마세요. 이 열쇠가 있으면 누구나 방장 일을 할 수 있어요.</li>') + '</ul>' +
+    '<div class="btnrow kc-btns"><button class="btn solid wide" type="button" data-act="key-copy">' + (vice ? '카톡으로 보낼 글 복사' : '열쇠 복사하기') + '</button><button class="btn wide" type="button" data-act="close">' + (vice ? '보냈어요' : '적어 뒀어요') + '</button></div>',
+  (sh) => { sh.classList.add('sheet-key'); sh.setAttribute('aria-labelledby', 'sheetTitle'); });
+}
+
+/** 방장 없는 방 맡기: 닉네임만 묻는다 */
+function claimSheet() {
+  const r = info();
+  openSheet(sheetHead('이 방 방장 되기', esc(r.name) + '에는 아직 방장이 없어요. 먼저 맡는 한 사람이 방장이 되고, 이 기기에 방장 열쇠가 생겨요.') +
+    '<form id="claimF" novalidate><div class="field"><label for="clN">내 닉네임 <small>방장으로 판에 적혀요</small></label><input id="clN" maxlength="12" autocomplete="nickname" value="' + esc(prefs.nick) + '" autofocus></div>' +
+    '<p class="hint">방장은 합주 날짜·공지·자물쇠를 정하고, 부방장 열쇠를 만들어 줄 수 있어요.</p>' +
+    '<div class="btnrow"><button class="btn solid wide" type="submit">방장 맡기</button></div></form>', (sh) => {
+    sh.querySelector('#claimF').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const ownerName = sh.querySelector('#clN').value.trim();
+      if (!ownerName) { toast('닉네임을 적어 주세요', 'error'); return; }
+      const btn = sh.querySelector('button[type=submit]');
+      btn.disabled = true;
+      try {
+        const res = await api.send('claimRoom', { ownerName });
+        if (!prefs.nick) { prefs.nick = ownerName; savePrefs(); renderChrome(); }
+        if (res.rooms) st.rooms = res.rooms;
+        renderRoomAll();
+        showKey({ key: res.ownerKey, role: 'owner', room: res.info, name: ownerName, fresh: r.name + ' 방장을 맡았어요' });
+      } catch (err) {
+        btn.disabled = false;
+        toast(errorText(err), 'error');
+        if (err.code === 'has_owner') { closeSheet(); refresh(); }
+      }
+    });
+  });
+}
+
+/** 한 번 더 묻는 시트 */
+function askSheet(title, body, yes, onYes) {
+  openSheet(sheetHead(title) + '<p>' + body + '</p>' +
+    '<div class="btnrow"><button class="btn solid" type="button" id="askYes">' + esc(yes) + '</button><button class="btn" type="button" data-act="close">그만둘게요</button></div>', (sh) => {
+    sh.querySelector('#askYes').onclick = async () => {
+      const b = sh.querySelector('#askYes');
+      b.disabled = true;
+      try { await onYes(); } catch (err) { b.disabled = false; if (err.keyDropped) { closeSheet(); keyLost(); } else toast(errorText(err), 'error'); }
+    };
+  });
 }
 
 /* =================================================================== B면: 곡 판을 뒤집으면 파트 트랙리스트 */
@@ -1294,10 +1469,10 @@ function trackHtml(s, p, n) {
     return '<li class="tr open"><button type="button" class="tr-row" data-act="claim" data-p="' + p + '" aria-label="' + esc(label + ', 빈자리, 내 이름 적기') + '">' + no + '<span class="tr-p">' + label + '</span><span class="tr-who"><span class="tr-blank">빈자리</span> — 내 이름 적기</span></button></li>';
   }
   const mine = isMySlot(sl);
-  const canDrop = sl.mine || (!!st.adminKey && !s.ex);
+  const canDrop = sl.mine || (isMgr() && !s.ex);
   if (st.confirmDrop === p && canDrop) {
     return '<li class="tr taken' + (mine ? ' mine' : '') + ' asking"><div class="tr-row">' + no + '<span class="tr-p">' + label + '</span><span class="tr-who">' + esc(sl.name) + '</span></div>' +
-      '<div class="tr-ask"><p>' + (sl.mine ? '이 파트에서 이름을 지울까요?' : esc(sl.name) + ' 님 자리를 비울까요? (관리자)') + '</p><div class="btnrow"><button type="button" class="btn solid" data-act="drop-ok" data-p="' + p + '">이름 지우기</button><button type="button" class="btn" data-act="drop-no">그대로 둘게요</button></div></div></li>';
+      '<div class="tr-ask"><p>' + (sl.mine ? '이 파트에서 이름을 지울까요?' : esc(sl.name) + ' 님 자리를 비울까요? (' + ROLE_NAME[myRole()] + ')') + '</p><div class="btnrow"><button type="button" class="btn solid" data-act="drop-ok" data-p="' + p + '">이름 지우기</button><button type="button" class="btn" data-act="drop-no">그대로 둘게요</button></div></div></li>';
   }
   const inner = no + '<span class="tr-p">' + label + '</span><span class="tr-who">' + esc(sl.name) + (sl.transferable ? '<small class="yield">양보 가능</small>' : '') + (mine ? '<small class="me">나</small>' : '') + '</span>';
   if (canDrop) return '<li class="tr taken' + (mine ? ' mine' : '') + '"><button type="button" class="tr-row" data-act="drop" data-p="' + p + '" aria-label="' + esc(label + ', ' + sl.name + (sl.mine ? ', 내 자리, 누르면 취소' : ', 자리 비우기')) + '">' + inner + '</button></li>';
@@ -1318,7 +1493,7 @@ function renderSong() {
   const flip = Date.now() - songFlipT < 600 && !reduceMotion();
   const stampNew = st.stamp && st.stamp.id === s.id && Date.now() - st.stamp.t < 1400;
   const rest = PARTS.filter((p) => !s.need.includes(p));
-  const canDel = !s.ex && (s.mine || !!st.adminKey);
+  const canDel = !s.ex && (s.mine || isMgr());
   let n = 0;
   box.innerHTML = '<div class="bs-top"><button type="button" class="bs-close textbtn" data-act="close-song"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>크레이트</button>' +
     '<span class="bs-cat num">' + esc(catNo(info()) + '-' + pad(songNo(s), 2)) + ' · B면</span></div>' +
@@ -1333,7 +1508,7 @@ function renderSong() {
     '<ol class="trks">' + s.need.map((p) => trackHtml(s, p, ++n)).join('') + '</ol>' +
     (rest.length ? '<p class="bs-rest">쉬는 파트 · ' + rest.map((p) => PART_NAME[p]).join(', ') + '</p>' : '') +
     '<div class="bs-links"><a class="btn" href="' + esc(s.link) + '" target="_blank" rel="noopener">송폼 듣기</a><button type="button" class="btn" data-act="copy-song">카톡에 이 곡 보내기</button></div>' +
-    (canDel ? '<p class="bs-del"><button type="button" class="textbtn" data-act="del">판 내리기' + (s.mine ? '' : ' (관리자)') + '</button></p>' : '') +
+    (canDel ? '<p class="bs-del"><button type="button" class="textbtn" data-act="del">판 내리기' + (s.mine ? '' : ' (' + ROLE_NAME[myRole()] + ')') + '</button></p>' : '') +
     (s.ex ? '<p class="hint">예시 판이에요. 여기 적은 이름은 이 화면에만 남고 실제 데이터에는 들어가지 않아요.</p>' : '') +
     '</div></div></div>';
   const sc2 = box.querySelector('.bs-scroll');
@@ -1368,7 +1543,7 @@ function dropPart(s, p) {
     saveEx(); renderRoomAll(); toast(PART_NAME[p] + '에서 이름을 지웠어요');
     return;
   }
-  act('cancel', { songId: s.id, part: p }, (r) => { const x = r.songs.find((y) => y.id === s.id); if (x) delete x.slots[p]; }, { admin: !sl.mine, ok: () => toast(PART_NAME[p] + '에서 이름을 지웠어요') });
+  act('cancel', { songId: s.id, part: p }, (r) => { const x = r.songs.find((y) => y.id === s.id); if (x) delete x.slots[p]; }, { ok: () => toast(PART_NAME[p] + '에서 이름을 지웠어요') });
 }
 
 /* =================================================================== 시트: 닉네임 · 새 판 넣기 · 판 내리기 · 목차 */
@@ -1442,7 +1617,7 @@ function delSheet(id) {
     sh.querySelector('#yes').onclick = () => {
       closeSheet();
       location.hash = roomHash(null, 'crate');
-      act('removeSong', { songId: id }, (r) => { r.songs = r.songs.filter((x) => x.id !== id); }, { admin: !s.mine, ok: () => toast('판을 내렸어요') });
+      act('removeSong', { songId: id }, (r) => { r.songs = r.songs.filter((x) => x.id !== id); }, { ok: () => toast('판을 내렸어요') });
     };
   });
 }
@@ -1460,7 +1635,7 @@ function indexSheet() {
     ['flash', '번개 투표', f && flashOpen(f) ? '토요일 투표 중' : '투표 준비 중'],
     ['past', '지난 발매', (R().archive || []).length + '장'],
     ['guest', '방명록', (R().suggestions || []).length ? (R().suggestions || []).length + '줄 남았어요' : '첫 줄을 남겨 주세요'],
-    ['desk', '방장 책상', '화면 테마 · 관리자'],
+    ['desk', '방장 책상', isMgr() ? ROLE_NAME[myRole()] + ' 도구 · 화면 테마' : '화면 테마 · 방장 열쇠'],
   ];
   openSheet(sheetHead(info().name + ' 목차') + '<ol class="toc">' + rows.map((r, i) => '<li><a href="' + roomHash(null, r[0]) + '" data-act="toc"><span class="num toc-n">' + (i < 1 ? 'A' : i < 3 ? 'A' + (i + 1) : 'B' + (i - 2)) + '</span><span class="toc-t">' + r[1] + '</span><span class="toc-s">' + esc(r[2]) + '</span></a></li>').join('') + '</ol>' +
     '<div class="btnrow"><a class="btn" href="#shelf" data-act="toc">다른 방 판 고르기</a><button type="button" class="btn quiet" data-act="refresh">새로고침</button></div>');
@@ -1741,7 +1916,6 @@ async function edSend(body) {
   }
   const payload = { target: ED.target, ...body };
   if (ED.target === 'song') payload.songId = ED.id;
-  if (LIVE && st.adminKey && (ED.target === 'room' || !ED.mine)) payload.key = st.adminKey;
   const res = await api.send('setCover', payload);
   if (res && res.room) setRoom(res.room, true);
   if (api.rooms) st.rooms = api.rooms;
@@ -1774,7 +1948,7 @@ async function edSave() {
     if (!ED) return;
     edBusy(false);
     edMsg(errorText(err), true);
-    if (err.code === 'bad_key') adminOff();
+    if (err.keyDropped) { ED = null; closeSheet(); keyLost(); }
   }
 }
 
@@ -1808,7 +1982,7 @@ document.addEventListener('click', (e) => {
   const t = e.target.closest('[data-act]');
   if (!t || t.disabled) return;
   const a = t.dataset.act;
-  const roomOnly = !['retry', 'close', 'rooms-retry', 'add-room', 'nick', 'theme-cycle', 'go-shelf', 'toc', 'close-song', 'pw-eye', 'demo-unseal'].includes(a);
+  const roomOnly = !['retry', 'close', 'rooms-retry', 'add-room', 'nick', 'theme-cycle', 'go-shelf', 'toc', 'close-song', 'pw-eye', 'demo-unseal', 'key-copy', 'install'].includes(a);
   if (roomOnly && !st.room) return;
   const s = st.song ? songById(st.song) : null;
   switch (a) {
@@ -1818,6 +1992,7 @@ document.addEventListener('click', (e) => {
     case 'refresh': closeSheet(); refresh(true); break;
     case 'rooms-retry': st.rooms = null; renderShelf(); loadRooms(); break;
     case 'add-room': addRoomSheet(); break;
+    case 'install': installApp(); break;
     case 'go-shelf': goShelf(); break;
     case 'go-front':
       if (location.hash !== roomHash()) location.hash = roomHash();
@@ -1891,7 +2066,33 @@ document.addEventListener('click', (e) => {
       toast('화면 ' + TNAME[nx] + (nx === 'auto' ? ' · 기기 설정을 따라가요' : ''));
       break;
     }
-    case 'admin-out': adminOff(); toast('관리자 모드에서 나왔어요'); break;
+    case 'claim-room': claimSheet(); break;
+    case 'key-copy': if (KC) copyText(KC.text, '열쇠', KC.done); break;
+    case 'vice-off':
+      askSheet('부방장 해제', esc(info().viceName || '부방장') + ' 님의 부방장 열쇠가 바로 멈춰요. 나중에 다시 지정할 수 있어요.', '해제할게요', async () => {
+        await api.send('setVice', { viceName: '' });
+        closeSheet(); renderRoomAll(); toast('부방장을 해제했어요');
+      });
+      break;
+    case 'rekey':
+      askSheet('방장 열쇠 새로 만들기', myRole() === 'owner' ? '지금 열쇠는 바로 멈춰요. 다른 기기에 넣어 둔 열쇠도요. 이 기기에는 새 열쇠를 기억해 둘게요.' : '지금 방장 열쇠는 바로 멈춰요. 새 열쇠는 한 번만 보여 드릴 테니 방장에게 전해 주세요.', '새로 만들기', async () => {
+        const res = await api.send('rekey', {});
+        renderRoomAll();
+        showKey({ key: res.ownerKey, role: 'owner', room: res.info, name: res.info.ownerName, forOther: res.role !== 'owner' });
+      });
+      break;
+    case 'key-drop':
+      askSheet('이 기기에서 열쇠 빼기', '이 기기에서 ' + ROLE_NAME[myRole()] + ' 도구가 닫혀요. 다시 열려면 열쇠가 필요해요. 열쇠를 적어 두지 않았다면 ' + (myRole() === 'vice' ? '방장에게 새로 받아야 해요.' : '먼저 새로 만들어 적어 두세요.'), '열쇠 빼기', async () => {
+        api.dropKey();
+        closeSheet(); renderRoomAll(); toast('이 기기에서 열쇠를 뺐어요');
+      });
+      break;
+    case 'room-close':
+      askSheet('판 내리기', esc(josa(info().name, '을/를')) + ' 선반에서 내릴까요? 멤버들도 더 이상 들어올 수 없어요. 기록은 지워지지 않아요.', '선반에서 내리기', async () => {
+        await api.send('setRoom', { id: api.currentRoom, active: false });
+        closeSheet(); st.rooms = api.rooms; goShelf(); toast('판을 선반에서 내렸어요');
+      });
+      break;
     case 'pw-eye': {
       const inp = document.getElementById(t.dataset.for);
       if (!inp) break;
@@ -1906,7 +2107,7 @@ document.addEventListener('click', (e) => {
     case 'lock-off': setLock('').then((ok) => { if (ok) refresh(); }); break;
     case 'demo-unseal':
       if (LIVE || !st.locked) break;
-      api.send('setLock', { pass: '' }).then(() => { st.locked = null; st.loaded = false; skeleton(); renderChrome(); refresh(); toast('체험 모드 · 이 기기에서 자물쇠를 뗐어요'); }).catch((err) => toast(errorText(err), 'error'));
+      api.demoUnseal().then(() => { st.locked = null; st.loaded = false; skeleton(); renderChrome(); refresh(); toast('체험 모드 · 이 기기에서 자물쇠를 뗐어요'); }).catch((err) => toast(errorText(err), 'error'));
       break;
     case 'decor': openDecor(t.dataset.t === 'song' ? 'song' : 'room', t.dataset.id || ''); break;
     default: break;
@@ -1954,6 +2155,46 @@ setInterval(() => { if (document.visibilityState === 'visible' && !sheetOpen() &
     });
   }, { passive: true });
 })();
+
+/* =================================================================== 앱으로 설치 (홈 화면에 추가) */
+
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; });
+window.addEventListener('appinstalled', () => { installEvt = null; toast('홈 화면에 설치했어요'); if (st.view === 'shelf') renderShelf(); });
+
+function isStandalone() {
+  return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+}
+function installCard() {
+  if (isStandalone()) return '';
+  return '<div class="wrap"><button type="button" class="install-card" data-act="install">' +
+    '<img src="assets/icon-192.png" width="48" height="48" alt="" class="ic-icon">' +
+    '<span class="ic-t"><b>폰에 앱으로 깔기</b><span>홈 화면에 아이콘을 두고 바로 열어요. 앱스토어는 필요 없어요.</span></span>' +
+    '<span class="ic-go" aria-hidden="true">›</span></button></div>';
+}
+async function installApp() {
+  if (isStandalone()) { toast('이미 앱으로 열려 있어요'); return; }
+  if (installEvt) {
+    const e = installEvt; installEvt = null;
+    try { e.prompt(); const r = await e.userChoice; if (r && r.outcome === 'accepted') return; } catch (err) { /* 안내로 넘어간다 */ }
+  }
+  const ua = navigator.userAgent || '';
+  const ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const inApp = /KAKAOTALK|Instagram|FBAN|FBAV|NAVER|Line\//i.test(ua);
+  const steps = ios
+    ? ['아래쪽(또는 위쪽) <b>공유 버튼</b> <span class="ins-k">□↑</span>을 눌러요', '목록을 내려 <b>홈 화면에 추가</b>를 골라요', '오른쪽 위 <b>추가</b>를 누르면 끝이에요']
+    : ['오른쪽 위 <b>⋮</b> 메뉴를 눌러요', '<b>앱 설치</b> 또는 <b>홈 화면에 추가</b>를 골라요', '<b>설치</b>를 누르면 홈 화면에 아이콘이 생겨요'];
+  openSheet(sheetHead('폰에 앱으로 깔기', '앱스토어 없이 홈 화면에 아이콘을 둘 수 있어요. 열면 주소창 없이 앱처럼 떠요.') +
+    (inApp ? '<p class="ins-warn">지금은 카톡·인스타 안의 브라우저예요. 오른쪽 위(또는 아래) 메뉴에서 <b>' + (ios ? 'Safari로 열기' : '다른 브라우저로 열기') + '</b>를 먼저 눌러 주세요.</p>' : '') +
+    '<p class="ins-for">' + (ios ? '아이폰 · Safari' : '안드로이드 · Chrome / 삼성 인터넷') + '</p>' +
+    '<ol class="ins-steps">' + steps.map((t) => '<li><span>' + t + '</span></li>').join('') + '</ol>' +
+    '<p class="hint">' + (ios ? '안드로이드라면 Chrome에서 ⋮ → 앱 설치를 눌러요.' : '아이폰이라면 Safari에서 공유 → 홈 화면에 추가를 눌러요.') + '</p>' +
+    '<div class="btnrow"><button type="button" class="btn solid wide" data-act="close">알겠어요</button></div>');
+}
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
+}
 
 /* =================================================================== 시작 */
 

@@ -3,34 +3,54 @@
  *
  * 합주방이 여러 개예요. rooms 탭에 방 한 줄씩, 나머지 탭은 줄마다 room 칸(방 id)으로 나뉘어요.
  *
- * 읽기  GET  ?action=rooms                        → { ok:true, rooms:[{ id, name, subtitle, color, colorHex, order,
- *                                                        next:{id,name,date}|null, songs, confirmed, going }] }
- *       GET  ?action=room&room=<id>&voter=…       → { ok:true, room, info:{ id, name, subtitle, color, colorHex, order } }
+ * 읽기  GET  ?action=rooms                        → { ok:true, rooms:[{ id, name, subtitle, color, colorHex, order, locked,
+ *                                                        hasOwner, ownerName, viceName, next:{id,name,date}|null, songs, confirmed, going }] }
+ *       GET  ?action=room&room=<id>&voter=…       → { ok:true, room, info:{ id, name, subtitle, color, colorHex, order, … } }
  * 쓰기  POST body(JSON 문자열) { action, room, … } → { ok:true, room, info } 또는 { ok:false, error, message }
- *       방 관리(방장): { action:'addRoom', key, name, subtitle, color, id? }
- *                      { action:'setRoom', key, id, name?, subtitle?, color?, order?, active? } → { ok:true, rooms, info }
  *       room 을 빼면 기본 방(jamiro)으로 본다(예전 화면 호환). 없는 방·꺼진 방은 error:'no_room'.
- *       LP 꾸미기: { action:'setCover', room, target:'room'|'song', songId?, image?(base64 JPEG ≤ 400KB), meta, remove?, key?|voter }
- *                  방 커버는 방장(key), 곡 커버는 그 곡을 올린 사람(voter) 또는 방장. 사진은 구글 드라이브
- *                  '베로메로 합주예약 사진' 폴더에 저장하고(링크가 있는 사람 보기), 시트에는 파일 id 와 meta 만.
- *                  화면에는 cover:{ url:'https://drive.google.com/thumbnail?id=…&sz=w800', meta } 로 나간다
- *                  (방은 info.cover · rooms[].cover, 곡은 songs[].cover).
  *
+ * 방장 · 부방장 (방마다): 멤버는 로그인 없이 쓰니까, 방장 일은 "열쇠"(key)로 한다.
+ *   열쇠는 서버가 만든 무작위 글자 'VM-ABCD-EFGH-JKLM' (헷갈리는 0·O·1·I 없이 12자 ≈ 60비트).
+ *   만들 때 응답에 딱 한 번 실어 보내고, 시트 rooms 탭에는 소금 친 SHA-256(ownerHash/viceHash)과 소금(ownerSalt/viceSalt)만.
+ *   해시·소금은 화면으로 절대 나가지 않는다. 화면에는 ownerName · viceName · hasOwner 만.
+ *   화면은 열쇠를 그 기기 localStorage 에 방마다 기억하고, 방장 일을 할 때 key 로 실어 보낸다.
+ *   { action:'addRoom', name, subtitle?, color?, ownerName, pass?, voter }        누구나. 만든 사람이 방장 → { ownerKey, role:'owner', rooms, info }
+ *        남용 막기: 기기(voter)마다 하루 3개, 모두 합쳐 하루 12개, 켜진 방은 30개까지 (마스터 열쇠는 예외).
+ *   { action:'claimRoom', room, ownerName, pass?|ticket? }                      방장 없는 방(예: 처음 만든 jamiro)을 한 번 맡는다 → { ownerKey }
+ *        잠긴 방이면 문(비밀번호·출입증)부터 통과해야 한다. 이미 방장이 있으면 error:'has_owner'.
+ *   { action:'setVice', room, key, viceName }                                   방장만. 부방장 열쇠를 새로 만든다 → { viceKey } (다시 하면 예전 열쇠는 끝)
+ *        viceName 이 '' 이면 부방장 해제.
+ *   { action:'rekey', room, key }                                                방장만. 내 열쇠를 새로 만든다 → { ownerKey } (예전 열쇠는 끝)
+ *   { action:'managerCheck', room, key }                                         열쇠 확인 → { role:'owner'|'vice'|'master', info } (예전 이름 adminCheck 도 받음)
+ *   방장·부방장이 하는 일 (key 필요): setRoom(이름·소개·색), setLock, setCover(방 커버 · 남의 곡 커버), setNotice, setEvent,
+ *        남의 곡 내리기(removeSong) · 남의 자리 비우기(cancel). 방 닫기(setRoom active:false)·setVice·rekey 는 방장만.
+ *        판 순서(setRoom order)는 마스터 열쇠만 (선반은 모두가 같이 쓰니까).
+ *   열쇠가 틀리면 error:'bad_key', 열쇠 없이 방장 일을 하면 'not_manager', 부방장이 방장 일을 하면 'owner_only'.
+ *   방 읽기에 key 를 실으면 응답에 role 이 같이 온다 (틀리면 keyBad:true → 화면은 그 열쇠를 잊는다).
+ *   마스터 열쇠(선택): 스크립트 속성 ADMIN_KEY 를 넣어 두면 그 값은 모든 방에서 방장처럼 쓸 수 있다. 없어도 된다.
  *
- * 자물쇠(방 비밀번호): 방장이 방마다 비밀번호(4~20자)를 걸 수 있다.
+ * LP 꾸미기: { action:'setCover', room, target:'room'|'song', songId?, image?(base64 JPEG ≤ 400KB), meta, remove?, key?|voter }
+ *   방 커버는 방장·부방장(key), 곡 커버는 그 곡을 올린 사람(voter) 또는 방장·부방장. 사진은 구글 드라이브
+ *   '베로메로 합주예약 사진' 폴더에 저장하고(링크가 있는 사람 보기), 시트에는 파일 id 와 meta 만.
+ *   화면에는 cover:{ url:'https://drive.google.com/thumbnail?id=…&sz=w800', meta } 로 나간다
+ *   (방은 info.cover · rooms[].cover, 곡은 songs[].cover).
+ *
+ * 자물쇠(방 비밀번호): 방장·부방장이 방마다 비밀번호(4~20자)를 걸 수 있다.
  *   시트에는 소금 친 SHA-256 해시(lockHash)와 소금(lockSalt)만. 화면으로는 절대 나가지 않는다.
  *   ?action=rooms 에서 잠긴 방은 { id, name, subtitle, color, colorHex, order, locked:true, next:null, cover:null } 만
- *   (곡 수·확정·참석·다음 날짜·커버 사진 주소를 숨긴다. 사진은 링크만 알면 보이니까).
+ *   (곡 수·확정·참석·다음 날짜·커버 사진 주소·방장 이름을 숨긴다. 사진은 링크만 알면 보이니까).
  *   방 읽기는 POST { action:'room', room, voter, pass?|ticket?|key? } (text/plain 이라 preflight 없음, 비밀번호가 주소에 남지 않음).
  *   예전 GET ?action=room&room=…&pass=… 도 받지만 화면은 POST 를 쓴다.
  *   통과하면 응답에 ticket(비밀번호에서 나온 출입증)을 실어 보낸다. 화면은 그 기기에 ticket 만 기억하고
- *   다음부터는 ticket 으로 읽고 쓴다. 방장이 비밀번호를 바꾸면 ticket 이 달라져서 다시 물어본다.
- *   잠긴 방의 모든 쓰기도 pass / ticket / 방장 key 중 하나가 맞아야 한다. 아니면 { ok:false, error:'locked', wrong?, left?, info }.
+ *   다음부터는 ticket 으로 읽고 쓴다. 비밀번호를 바꾸면 ticket 이 달라져서 다시 물어본다.
+ *   잠긴 방의 모든 쓰기도 pass / ticket / 그 방 열쇠(key) 중 하나가 맞아야 한다. 아니면 { ok:false, error:'locked', wrong?, left?, info }.
  *   틀린 비밀번호는 CacheService 로 방+기기마다 10분에 10번(방 전체 10분에 40번)까지 → error:'too_many'.
- *   방장: { action:'setLock', key, room, pass } (pass 가 '' 이면 자물쇠 떼기), addRoom 에 pass 를 주면 잠긴 채로 만든다.
+ *   { action:'setLock', key, room, pass } (pass 가 '' 이면 자물쇠 떼기), addRoom 에 pass 를 주면 잠긴 채로 만든다.
  *
- * 관리자 비밀번호는 코드에 두지 않는다: 프로젝트 설정 → 스크립트 속성 → ADMIN_KEY
- * 처음 한 번 setup() 을 실행하면 탭과 머리글을 만든다. 예전 시트에 다시 실행하면 room 칸을 더하고 jamiro 로 채운다.
+ * 처음 한 번 setup() 을 실행하면 탭과 머리글을 만든다. 다시 실행해도 안전하다:
+ *   예전 시트면 room 칸을 더해 jamiro 로 채우고, rooms 탭 끝에 방장 칸(ownerName … viceSalt)을 더한다.
+ *   방장 없는 방은 사이트 방장 책상의 [이 방 방장 되기]로 처음 한 사람이 맡는다.
+ *   방장 열쇠를 잃어버렸으면 rooms 탭에서 그 방의 ownerName·ownerHash·ownerSalt 칸을 비우고 다시 맡으면 된다.
  * 합주 날짜는 events 탭의 date(YYYY-MM-DD), 번개 투표 달은 flash 줄의 voteFrom/voteTo(YYYY-MM).
  */
 
@@ -49,9 +69,15 @@ var COVER_STICKERS = ['dot', 'bside', 'tape', 'live', 'star'];
 var LOCK_MIN = 4, LOCK_MAX = 20;               // 방 비밀번호 길이
 var LOCK_TRIES = 10, LOCK_TRIES_ROOM = 40, LOCK_WINDOW = 600; // 틀린 횟수: 기기마다 10번 · 방 전체 40번 / 10분
 var LOCK_FAIL = 'jamiro_lockfail_';            // + 방 id (+ '_' + 기기)
+var KEY_ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 방장 열쇠 글자 (0·O·1·I 없이 32자)
+var KEY_LEN = 12;                              // 열쇠 글자 수 (VM- 와 - 빼고)
+var ROOM_CAP = 30;                             // 켜진 방은 모두 합쳐 30개까지
+var ADD_PER_DEVICE = 3, ADD_PER_ALL = 12, ADD_WINDOW_MS = 24 * 3600 * 1000; // 새 방: 기기마다 하루 3개 · 모두 하루 12개
+var ADD_LOG = 'jamiro_addroom_log';            // 스크립트 속성: 최근 하루 동안 만든 방 [{ t, v }]
 
 var TABS = {
-  rooms:       ['id', 'name', 'subtitle', 'color', 'order', 'active', 'coverId', 'coverMeta', 'lockHash', 'lockSalt'],
+  rooms:       ['id', 'name', 'subtitle', 'color', 'order', 'active', 'coverId', 'coverMeta', 'lockHash', 'lockSalt',
+                'ownerName', 'ownerHash', 'ownerSalt', 'viceName', 'viceHash', 'viceSalt'],
   events:      ['id', 'kind', 'name', 'season', 'date', 'time', 'place', 'status', 'voteFrom', 'voteTo', 'room'],
   songs:       ['id', 'eventId', 'title', 'artist', 'link', 'need', 'by', 'voter', 'createdAt', 'room', 'coverId', 'coverMeta'],
   slots:       ['songId', 'part', 'name', 'transferable', 'voter', 'createdAt', 'room'],
@@ -105,15 +131,15 @@ function doPost(e) {
     try { return out_(readRoom_(body)); } catch (err) { return out_(errOut_(err)); }
   }
 
-  // 읽기 전용 관리자 확인: 잠금 없이. 그 방의 건의만.
-  if (body.action === 'adminCheck') {
+  // 열쇠 확인 (읽기 전용, 잠금 없이): 방장 · 부방장 · 마스터. 그 방의 건의(방장만 보기 포함)도 같이.
+  if (body.action === 'managerCheck' || body.action === 'adminCheck') {
     try {
       var ci = requireRoom_(body.room);
-      requireAdmin_(body.key);
+      var role = requireManager_(roomRec_(ci.id), body.key || body.adminKey);
       var all = rows_('suggestions', ci.id).map(function (r) {
         return { name: r.name, text: r.text, private: bool_(r['private']), at: r.createdAt };
       }).reverse();
-      return out_({ ok: true, suggestions: all });
+      return out_({ ok: true, role: role, info: ci, suggestions: all });
     } catch (err) {
       return out_(errOut_(err));
     }
@@ -123,15 +149,19 @@ function doPost(e) {
   if (!lock.tryLock(10000)) return out_({ ok: false, error: 'busy' });
   try {
     var cache = CacheService.getScriptCache();
-    if (body.action === 'addRoom' || body.action === 'setRoom' || body.action === 'setLock') {
-      var changed = roomAdmin_(body);
+    if (ROOM_ACTIONS.indexOf(body.action) > -1) {
+      var done = roomAdmin_(body, voter);
       SpreadsheetApp.flush();
       cache.remove(ROOMS_CACHE);
-      cache.remove(CACHE_KEY + changed.id);
-      return out_({ ok: true, rooms: roomsList_(true), info: changed });
+      cache.remove(CACHE_KEY + done.info.id);
+      var res = { ok: true, rooms: roomsList_(true), info: done.info };
+      if (done.ownerKey) res.ownerKey = done.ownerKey; // 딱 한 번만 나간다
+      if (done.viceKey) res.viceKey = done.viceKey;
+      if (done.role) res.role = done.role;
+      return out_(res);
     }
     var info = requireRoom_(body.room);
-    gate_(body.room, body, voter);    // 잠긴 방: pass / ticket / 방장 key
+    gate_(body.room, body, voter);    // 잠긴 방: pass / ticket / 그 방 열쇠(key)
     dispatch_(body, voter, info.id);
     SpreadsheetApp.flush();
     if (body.action === 'setCover') info = requireRoom_(info.id); // 방 커버가 바뀌었을 수 있다
@@ -157,22 +187,45 @@ function isActive_(v) { return !/^(false|n|no|0|x)$/i.test(String(v == null ? ''
 
 function roomInfo_(r) {
   var color = normColor_(r.color) || 'orange';
-  return { id: r.id, name: r.name || r.id, subtitle: r.subtitle || '', color: color, colorHex: COLORS[color], order: Number(r.order) || 0, active: isActive_(r.active), cover: coverOf_(r.coverId, r.coverMeta), locked: !!String(r.lockHash || '').trim() };
+  var hasOwner = !!String(r.ownerHash || '').trim(), hasVice = !!String(r.viceHash || '').trim();
+  return {
+    id: r.id, name: r.name || r.id, subtitle: r.subtitle || '', color: color, colorHex: COLORS[color], order: Number(r.order) || 0,
+    active: isActive_(r.active), cover: coverOf_(r.coverId, r.coverMeta), locked: !!String(r.lockHash || '').trim(),
+    hasOwner: hasOwner, ownerName: hasOwner ? (r.ownerName || '방장') : '', viceName: hasVice ? (r.viceName || '부방장') : ''
+  };
 }
 
 /** rooms 탭 → 방 목록(꺼진 방 포함). 탭이 아직 없으면(setup 전) 기본 방 하나. */
 function roomsAll_() {
   var sh = ss_().getSheetByName('rooms');
   var rows = sh ? readTab_('rooms') : [{ id: DEFAULT_ROOM, name: '자미로콰이방', subtitle: '자미로콰이 커버 밴드방', color: 'orange', order: '1', active: 'TRUE' }];
-  return rows.filter(function (r) { return r.id; }).map(function (r) { var o = roomInfo_(r); o._row = r._row; o._lockHash = String(r.lockHash || '').trim(); o._lockSalt = String(r.lockSalt || '').trim(); return o; })
+  return rows.filter(function (r) { return r.id; }).map(function (r) {
+    var o = roomInfo_(r), t = function (v) { return String(v || '').trim(); };
+    o._row = r._row; o._lockHash = t(r.lockHash); o._lockSalt = t(r.lockSalt);
+    o._ownerHash = t(r.ownerHash); o._ownerSalt = t(r.ownerSalt); o._viceHash = t(r.viceHash); o._viceSalt = t(r.viceSalt);
+    return o;
+  })
     .sort(function (a, b) { return a.order - b.order || (a.name < b.name ? -1 : 1); });
 }
 
+/** 화면으로 나가는 방 정보. 해시·소금은 절대 넣지 않는다 (이름·있다/없다만). */
 function pub_(info) {
-  return { id: info.id, name: info.name, subtitle: info.subtitle, color: info.color, colorHex: info.colorHex, order: info.order, cover: info.cover || null, locked: !!info.locked };
+  return {
+    id: info.id, name: info.name, subtitle: info.subtitle, color: info.color, colorHex: info.colorHex, order: info.order,
+    cover: info.cover || null, locked: !!info.locked,
+    hasOwner: !!info.hasOwner, ownerName: info.ownerName || '', viceName: info.viceName || ''
+  };
 }
 
-/** 잠긴 방 밖에서 보이는 것: 이름·소개·색·순서만 (커버 사진 주소·숫자 없이) */
+/** 방 한 줄 (꺼진 방 포함, 서버 안에서만: 해시 칸 _ownerHash 등이 붙어 있다) */
+function roomRec_(id) {
+  var rid = clean_(id, 24) || DEFAULT_ROOM;
+  var r = find_(roomsAll_(), function (x) { return x.id === rid; });
+  if (!r) throw fail_('no_room', '없는 합주방이에요');
+  return r;
+}
+
+/** 잠긴 방 밖에서 보이는 것: 이름·소개·색·순서만 (커버 사진 주소·숫자·방장 이름 없이) */
 function sealed_(info) {
   return { id: info.id, name: info.name, subtitle: info.subtitle, color: info.color, colorHex: info.colorHex, order: info.order, cover: null, locked: true };
 }
@@ -211,47 +264,160 @@ function roomsList_(fresh) {
   return list;
 }
 
-/** addRoom / setRoom (방장). 바뀐 방 정보를 돌려준다. */
-function roomAdmin_(b) {
-  requireAdmin_(b.key);
-  var sh = tab_('rooms'), all = roomsAll_();
+var ROOM_ACTIONS = ['addRoom', 'setRoom', 'setLock', 'claimRoom', 'setVice', 'rekey'];
+
+/** 방 관리. { info, ownerKey?, viceKey?, role? } 를 돌려준다. 열쇠는 이 응답에만 한 번 실린다. */
+function roomAdmin_(b, voter) {
+  var sh = tab_('rooms');
+  var mk = b.key || b.adminKey;
+  if (b.action === 'addRoom') return addRoom_(b, voter, sh);
+
+  var rid = clean_(b.action === 'setRoom' ? (b.id || b.room) : (b.room || b.id), 24);
+  var rec = roomRec_(rid);
+  var raw = find_(readTab_('rooms'), function (x) { return x.id === rec.id; });
+  if (!raw) throw fail_('no_room', '없는 합주방이에요');
+  var done = function (extra) { var o = extra || {}; o.info = pub_(roomInfo_(raw)); return o; };
+
+  if (b.action === 'claimRoom') {
+    if (!rec.active) throw fail_('no_room', '없는 합주방이에요');
+    gate_(rec.id, b, voter);               // 잠긴 방: 문부터
+    if (rec._ownerHash) throw fail_('has_owner', '이미 방장이 있는 방이에요');
+    var cn = clean_(b.ownerName || b.name, LIM.name);
+    if (!cn) throw fail_('invalid', '방장 닉네임을 적어 주세요');
+    var ck = newKey_(), cs = newSecret_(ck);
+    raw.ownerName = cn; raw.ownerHash = cs.hash; raw.ownerSalt = cs.salt;
+    writeRow_(sh, raw._row, 'rooms', raw);
+    return done({ ownerKey: ck, role: 'owner' });
+  }
+
+  var role = requireManager_(rec, mk, b.action === 'setVice' || b.action === 'rekey');
+
+  if (b.action === 'setVice') {
+    var vn = clean_(b.viceName != null ? b.viceName : b.name, LIM.name);
+    if (!vn) { raw.viceName = ''; raw.viceHash = ''; raw.viceSalt = ''; writeRow_(sh, raw._row, 'rooms', raw); return done({ role: role }); }
+    var vk = newKey_(), vs = newSecret_(vk);
+    raw.viceName = vn; raw.viceHash = vs.hash; raw.viceSalt = vs.salt;
+    writeRow_(sh, raw._row, 'rooms', raw);
+    return done({ viceKey: vk, role: role });
+  }
+
+  if (b.action === 'rekey') {
+    var on = clean_(b.ownerName, LIM.name) || raw.ownerName;
+    if (!on) throw fail_('invalid', '방장 닉네임을 적어 주세요');
+    var ok = newKey_(), os = newSecret_(ok);
+    raw.ownerName = on; raw.ownerHash = os.hash; raw.ownerSalt = os.salt;
+    writeRow_(sh, raw._row, 'rooms', raw);
+    return done({ ownerKey: ok, role: role === 'master' ? 'master' : 'owner' });
+  }
+
   if (b.action === 'setLock') {
-    var lr = find_(readTab_('rooms'), function (x) { return x.id === clean_(b.room || b.id, 24); });
-    if (!lr) throw fail_('no_room', '없는 합주방이에요');
     var lp = lockPass_(b.pass, true);
-    if (lp) { var lk = newLock_(lp); lr.lockHash = lk.hash; lr.lockSalt = lk.salt; }
-    else { lr.lockHash = ''; lr.lockSalt = ''; }
-    writeRow_(sh, lr._row, 'rooms', lr);
-    clearFails_(lr.id);
-    return pub_(roomInfo_(lr));
+    if (lp) { var lk = newLock_(lp); raw.lockHash = lk.hash; raw.lockSalt = lk.salt; }
+    else { raw.lockHash = ''; raw.lockSalt = ''; }
+    writeRow_(sh, raw._row, 'rooms', raw);
+    clearFails_(raw.id);
+    return done({ role: role });
   }
-  if (b.action === 'addRoom') {
-    var name = clean_(b.name, LIM.roomName);
-    if (!name) throw fail_('invalid', '방 이름을 적어 주세요');
-    var color = b.color ? normColor_(b.color) : 'orange';
-    if (!color) throw fail_('invalid', '색은 orange, mustard, mint, lavender 중에서 골라 주세요');
-    var id = clean_(b.id, 24).toLowerCase();
-    if (id && !/^[a-z0-9][a-z0-9-]{1,23}$/.test(id)) throw fail_('invalid', '방 id 는 영문 소문자·숫자·- 로 2~24자예요');
-    if (!id) id = 'room-' + Utilities.getUuid().replace(/-/g, '').slice(0, 6);
-    if (find_(all, function (r) { return r.id === id; })) throw fail_('invalid', '이미 있는 방 id 예요');
-    var order = all.reduce(function (m, r) { return Math.max(m, r.order); }, 0) + 1;
-    var row = { id: id, name: name, subtitle: clean_(b.subtitle, LIM.subtitle), color: color, order: String(order), active: 'TRUE' };
-    var ap = lockPass_(b.pass, true);
-    if (ap) { var nk = newLock_(ap); row.lockHash = nk.hash; row.lockSalt = nk.salt; }
-    appendObj_(sh, 'rooms', row);
-    seedRoom_(id, seedEvents_(''));
-    return pub_(roomInfo_(row));
-  }
+
   // setRoom
-  var r = find_(readTab_('rooms'), function (x) { return x.id === clean_(b.id, 24); });
-  if (!r) throw fail_('no_room', '없는 합주방이에요');
-  if (b.name != null) { var nn = clean_(b.name, LIM.roomName); if (!nn) throw fail_('invalid', '방 이름을 적어 주세요'); r.name = nn; }
-  if (b.subtitle != null) r.subtitle = clean_(b.subtitle, LIM.subtitle);
-  if (b.color != null) { var c = normColor_(b.color); if (!c) throw fail_('invalid', '색은 orange, mustard, mint, lavender 중에서 골라 주세요'); r.color = c; }
-  if (b.order != null) { var on = Number(b.order); if (!isFinite(on)) throw fail_('invalid'); r.order = String(on); }
-  if (b.active != null) r.active = (b.active === true || bool_(b.active)) ? 'TRUE' : 'FALSE';
-  writeRow_(sh, r._row, 'rooms', r);
-  return pub_(roomInfo_(r));
+  if (b.name != null) { var nn = clean_(b.name, LIM.roomName); if (!nn) throw fail_('invalid', '방 이름을 적어 주세요'); raw.name = nn; }
+  if (b.subtitle != null) raw.subtitle = clean_(b.subtitle, LIM.subtitle);
+  if (b.color != null) { var c = normColor_(b.color); if (!c) throw fail_('invalid', '색은 orange, mustard, mint, lavender 중에서 골라 주세요'); raw.color = c; }
+  if (b.order != null) {
+    if (role !== 'master') throw fail_('owner_only', '판 순서는 시트에서 바꿔요');
+    var onum = Number(b.order); if (!isFinite(onum)) throw fail_('invalid'); raw.order = String(onum);
+  }
+  if (b.active != null) {
+    if (role === 'vice') throw fail_('owner_only', '방을 닫는 건 방장만 할 수 있어요');
+    raw.active = (b.active === true || bool_(b.active)) ? 'TRUE' : 'FALSE';
+  }
+  writeRow_(sh, raw._row, 'rooms', raw);
+  return done({ role: role });
+}
+
+/** 새 방: 누구나. 만든 사람이 방장. 남용 막기(기기마다 하루 3개, 모두 하루 12개, 켜진 방 30개). */
+function addRoom_(b, voter, sh) {
+  var all = roomsAll_();
+  var master = isAdmin_(b.key || b.adminKey);
+  var name = clean_(b.name, LIM.roomName);
+  if (!name) throw fail_('invalid', '방 이름을 적어 주세요');
+  var owner = clean_(b.ownerName, LIM.name);
+  if (!owner) throw fail_('invalid', '방장 닉네임을 적어 주세요');
+  var color = b.color ? normColor_(b.color) : 'orange';
+  if (!color) throw fail_('invalid', '색은 orange, mustard, mint, lavender 중에서 골라 주세요');
+  var ap = lockPass_(b.pass, true);
+  var id = master ? clean_(b.id, 24).toLowerCase() : ''; // 방 id 를 고르는 건 마스터만 (주소 선점 막기)
+  if (id && !/^[a-z0-9][a-z0-9-]{1,23}$/.test(id)) throw fail_('invalid', '방 id 는 영문 소문자·숫자·- 로 2~24자예요');
+  if (!id) id = 'room-' + Utilities.getUuid().replace(/-/g, '').slice(0, 6);
+  if (find_(all, function (r) { return r.id === id; })) throw fail_('invalid', '이미 있는 방 id 예요');
+
+  var log = null, now = Date.now();
+  if (!master) {
+    if (!voter) throw fail_('invalid');
+    if (all.filter(function (r) { return r.active; }).length >= ROOM_CAP) throw fail_('room_cap', '선반이 꽉 찼어요. 안 쓰는 방을 닫아야 새 방을 꽂을 수 있어요');
+    log = addLog_().filter(function (x) { return now - x.t < ADD_WINDOW_MS; });
+    if (log.filter(function (x) { return x.v === voter; }).length >= ADD_PER_DEVICE) throw fail_('too_many_rooms', '이 기기에서는 오늘 방을 ' + ADD_PER_DEVICE + '개까지 만들 수 있어요. 내일 다시 해 주세요');
+    if (log.length >= ADD_PER_ALL) throw fail_('too_many_rooms', '오늘은 새 방이 많이 생겼어요. 내일 다시 해 주세요');
+  }
+
+  var order = all.reduce(function (m, r) { return Math.max(m, r.order); }, 0) + 1;
+  var key = newKey_(), sec = newSecret_(key);
+  var row = { id: id, name: name, subtitle: clean_(b.subtitle, LIM.subtitle), color: color, order: String(order), active: 'TRUE',
+    ownerName: owner, ownerHash: sec.hash, ownerSalt: sec.salt };
+  if (ap) { var nk = newLock_(ap); row.lockHash = nk.hash; row.lockSalt = nk.salt; }
+  appendObj_(sh, 'rooms', row);
+  seedRoom_(id, seedEvents_(''));
+  if (log) { log.push({ t: now, v: voter }); try { PropertiesService.getScriptProperties().setProperty(ADD_LOG, JSON.stringify(log)); } catch (e) { /* 무시 */ } }
+  return { info: pub_(roomInfo_(row)), ownerKey: key, role: 'owner' };
+}
+
+function addLog_() {
+  try { var a = JSON.parse(PropertiesService.getScriptProperties().getProperty(ADD_LOG) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; }
+}
+
+/* ================================================================ 방장 열쇠 */
+
+/** 새 열쇠 'VM-ABCD-EFGH-JKLM'. 무작위 UUID 두 개에서 뽑은 SHA-256 바이트로 글자를 고른다. */
+function newKey_() {
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, Utilities.getUuid() + ':' + Utilities.getUuid() + ':' + new Date().getTime(), Utilities.Charset.UTF_8);
+  var s = '';
+  for (var i = 0; i < KEY_LEN; i++) s += KEY_ABC.charAt(bytes[i] & 31);
+  return 'VM-' + s.slice(0, 4) + '-' + s.slice(4, 8) + '-' + s.slice(8, 12);
+}
+/** 적은 열쇠 → 글자 12개 (대소문자·띄어쓰기·- 상관없이). 모양이 아니면 ''. */
+function keyCore_(k) {
+  var s = String(k == null ? '' : k).slice(0, 64).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (s.length === KEY_LEN + 2 && s.slice(0, 2) === 'VM') s = s.slice(2);
+  if (s.length !== KEY_LEN) return '';
+  for (var i = 0; i < s.length; i++) if (KEY_ABC.indexOf(s.charAt(i)) < 0) return '';
+  return s;
+}
+function keyHashOf_(salt, core) { return sha256_(salt + ':key:' + core); }
+function newSecret_(key) {
+  var salt = Utilities.getUuid().replace(/-/g, '');
+  return { salt: salt, hash: keyHashOf_(salt, keyCore_(key)) };
+}
+
+/** 이 열쇠가 이 방에서 누구인가: 'master' | 'owner' | 'vice' | '' */
+function roleOf_(rec, key) {
+  if (!rec || key == null || key === '') return '';
+  if (isAdmin_(key)) return 'master';
+  var core = keyCore_(key);
+  if (!core) return '';
+  if (rec._ownerHash && rec._ownerSalt && same_(keyHashOf_(rec._ownerSalt, core), rec._ownerHash)) return 'owner';
+  if (rec._viceHash && rec._viceSalt && same_(keyHashOf_(rec._viceSalt, core), rec._viceHash)) return 'vice';
+  return '';
+}
+
+/** 방장 일 문지기. ownerOnly 면 부방장은 안 된다. 통과하면 role. */
+function requireManager_(rec, key, ownerOnly) {
+  var role = roleOf_(rec, key);
+  if (!role) {
+    if (key) { Utilities.sleep(800); throw fail_('bad_key', '방장 열쇠가 맞지 않아요'); }
+    throw fail_('not_manager', '방장이나 부방장만 할 수 있어요');
+  }
+  if (ownerOnly && role === 'vice') throw fail_('owner_only', '방장만 할 수 있어요');
+  return role;
 }
 
 /* ================================================================ 자물쇠 (방 비밀번호) */
@@ -293,7 +459,7 @@ function clearFails_(room) { try { CacheService.getScriptCache().remove(LOCK_FAI
 
 /**
  * 잠긴 방 문 앞. 열려 있으면 ''. 통과하면 출입증(ticket). 아니면 error 'locked' / 'too_many'.
- * creds: { pass?, ticket?, key?, adminKey? }
+ * creds: { pass?, ticket?, key?(그 방 열쇠), adminKey?(예전 이름) }
  */
 function gate_(roomId, creds, voter) {
   var rid = clean_(roomId, 24) || DEFAULT_ROOM;
@@ -303,11 +469,11 @@ function gate_(roomId, creds, voter) {
   var c = creds || {};
   var ticket = ticketOf_(r);
   if (c.ticket && same_(c.ticket, ticket)) return ticket;
-  if ((c.key && isAdmin_(c.key)) || (c.adminKey && isAdmin_(c.adminKey))) return ticket;
+  if ((c.key && roleOf_(r, c.key)) || (c.adminKey && roleOf_(r, c.adminKey))) return ticket; // 그 방 열쇠면 통과
   var pass = String(c.pass == null ? '' : c.pass).replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 64);
   var door = sealed_(r);
   if (!pass) throw fail_('locked', '잠긴 방이에요. 비밀번호를 아는 멤버만 들어올 수 있어요', { info: door, stale: !!c.ticket });
-  if (isAdmin_(pass)) return ticket; // 방장은 방장 비밀번호로도 들어온다
+  if (roleOf_(r, pass)) return ticket; // 방장·부방장은 문에 열쇠를 적어도 들어온다
 
   var cache = CacheService.getScriptCache(), keys = failKeys_(rid, voter);
   var mine = Number(cache.get(keys[0])) || 0, all = Number(cache.get(keys[1])) || 0;
@@ -327,6 +493,12 @@ function readRoom_(p) {
   var ticket = gate_(info.id, p, voter);
   var res = { ok: true, room: sanitize_(store_(info.id), voter), info: info };
   if (ticket) res.ticket = ticket;
+  var mk = p.key || p.adminKey;
+  if (mk) {
+    // 이 기기가 가진 열쇠가 아직 맞는지 같이 알려 준다 (바뀌었으면 화면이 잊는다)
+    res.role = roleOf_(roomRec_(info.id), mk);
+    if (!res.role) { res.keyBad = true; Utilities.sleep(400); }
+  }
   return res;
 }
 
@@ -348,7 +520,10 @@ function seedRoom_(id, events) {
 /* ================================================================ 쓰기 (한 방 안에서) */
 
 function dispatch_(b, voter, room) {
-  var admin = b.adminKey ? isAdmin_(b.adminKey) : false;
+  var mk = b.key || b.adminKey;
+  var rec = null;
+  /** 방장·부방장(또는 마스터)인지. 아니면 not_manager / bad_key */
+  var manager = function () { rec = rec || roomRec_(room); return requireManager_(rec, mk); };
   var name = clean_(b.name, LIM.name);
 
   switch (b.action) {
@@ -405,7 +580,7 @@ function dispatch_(b, voter, room) {
     case 'cancel': {
       var slot = find_(rows_('slots', room), function (r) { return r.songId === String(b.songId || '') && r.part === String(b.part || ''); });
       if (!slot) throw fail_('not_found');
-      if (!admin && !(voter && slot.voter === voter)) throw fail_('not_owner');
+      if (!(voter && slot.voter === voter)) { if (!mk) throw fail_('not_owner'); manager(); } // 남의 자리는 방장·부방장만
       tab_('slots').deleteRow(slot._row);
       return;
     }
@@ -430,7 +605,7 @@ function dispatch_(b, voter, room) {
     case 'removeSong': {
       var rs = find_(rows_('songs', room), function (r) { return r.id === String(b.songId || ''); });
       if (!rs) throw fail_('not_found');
-      if (!admin && !(voter && rs.voter === voter)) throw fail_('not_owner');
+      if (!(voter && rs.voter === voter)) { if (!mk) throw fail_('not_owner'); manager(); } // 남의 곡은 방장·부방장만
       var slsh = tab_('slots');
       rows_('slots', room).filter(function (r) { return r.songId === rs.id; })
         .sort(function (a, c) { return c._row - a._row; })
@@ -441,7 +616,7 @@ function dispatch_(b, voter, room) {
     }
 
     case 'setCover': {
-      setCover_(b, voter, room);
+      setCover_(b, voter, room, mk ? roleOf_(roomRec_(room), mk) : '');
       return;
     }
 
@@ -453,7 +628,7 @@ function dispatch_(b, voter, room) {
     }
 
     case 'setNotice': {
-      requireAdmin_(b.key);
+      manager();
       var month = clean_(b.month, 7), ntext = clean_(b.text, LIM.text);
       if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw fail_('invalid');
       var nsh = tab_('notices');
@@ -466,7 +641,7 @@ function dispatch_(b, voter, room) {
     }
 
     case 'setEvent': {
-      requireAdmin_(b.key);
+      manager();
       var ev = find_(rows_('events', room), function (r) { return r.id === String(b.id || ''); });
       if (!ev) throw fail_('not_found');
       var nd = clean_(b.date, 10);
@@ -554,13 +729,18 @@ function trashCover_(id) {
   try { DriveApp.getFileById(id).setTrashed(true); } catch (e) { console.warn('사진 정리 실패 ' + id + ': ' + e); }
 }
 
-/** setCover: 방 커버는 방장, 곡 커버는 올린 사람 또는 방장 */
-function setCover_(b, voter, room) {
+/** setCover: 방 커버는 방장·부방장, 곡 커버는 올린 사람 또는 방장·부방장. role = 이 요청 열쇠의 역할('' 이면 아님) */
+function setCover_(b, voter, room, role) {
   var target = b.target === 'song' ? 'song' : 'room';
-  var admin = isAdmin_(b.key || b.adminKey);
+  var mk = b.key || b.adminKey;
   var sh, row, name;
+  var needManager = function () {
+    if (role) return;
+    if (mk) { Utilities.sleep(800); throw fail_('bad_key', '방장 열쇠가 맞지 않아요'); }
+    throw fail_('not_manager', '방장이나 부방장만 할 수 있어요');
+  };
   if (target === 'room') {
-    requireAdmin_(b.key || b.adminKey);
+    needManager();
     sh = tab_('rooms');
     row = find_(readTab_('rooms'), function (r) { return r.id === room; });
     if (!row) throw fail_('no_room', '없는 합주방이에요');
@@ -569,7 +749,7 @@ function setCover_(b, voter, room) {
     sh = tab_('songs');
     row = find_(rows_('songs', room), function (r) { return r.id === String(b.songId || ''); });
     if (!row) throw fail_('not_found');
-    if (!admin && !(voter && row.voter === voter)) throw fail_('not_owner');
+    if (!(voter && row.voter === voter)) { if (!mk) throw fail_('not_owner'); needManager(); }
     name = 'song-' + room + '-' + row.id;
   }
   var old = row.coverId || '';
@@ -760,14 +940,10 @@ function splitNeed_(v) { var a = String(v || '').split(/[,\s]+/); return PARTS.f
 function uniq_(a) { return a.filter(function (x, i) { return a.indexOf(x) === i; }); }
 function find_(rows, fn) { for (var i = 0; i < rows.length; i++) if (fn(rows[i])) return rows[i]; return null; }
 
+/** 마스터 열쇠(선택): 스크립트 속성 ADMIN_KEY. 넣어 두면 모든 방에서 방장처럼. 없으면 아무도 마스터가 아니다. */
 function isAdmin_(key) {
   var k = PropertiesService.getScriptProperties().getProperty('ADMIN_KEY');
-  return !!(k && key && String(key) === k);
-}
-function requireAdmin_(key) {
-  var k = PropertiesService.getScriptProperties().getProperty('ADMIN_KEY');
-  if (!k) throw fail_('no_admin_key');
-  if (!key || String(key) !== k) { Utilities.sleep(800); throw fail_('bad_key'); }
+  return !!(k && key && same_(String(key), k));
 }
 
 /* ================================================================ 처음 한 번: setup() (다시 실행해도 안전) */
@@ -820,10 +996,10 @@ function setup() {
   var photo = '';
   try { photo = ' / 사진 폴더: 내 드라이브 > ' + photoFolder_().getName(); } catch (e) { photo = ' / 주의: 드라이브 사진 폴더를 만들지 못했어요 (' + e + ')'; }
 
-  var hasKey = !!PropertiesService.getScriptProperties().getProperty('ADMIN_KEY');
+  var noOwner = roomsAll_().filter(function (r) { return r.active && !r._ownerHash; }).map(function (r) { return r.name; });
   var msg = '준비 끝. ' + (seeded.length ? '채운 방: ' + seeded.join(', ') : '이미 데이터가 있어서 그대로 뒀어요') +
     (migrated.length ? ' / room 칸을 jamiro 로 채움: ' + migrated.join(', ') : '') + photo +
-    (hasKey ? '' : ' / 주의: ADMIN_KEY 가 아직 없어요 (프로젝트 설정 → 스크립트 속성)');
+    (noOwner.length ? ' / 방장 없는 방: ' + noOwner.join(', ') + ' (사이트 방장 책상 → 이 방 방장 되기)' : '');
   console.log(msg);
   return msg;
 }

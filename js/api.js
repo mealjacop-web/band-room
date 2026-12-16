@@ -11,7 +11,7 @@
  *      방 읽기 GET  {URL}?action=room&room=<id>&voter=…      → { ok, room, info }
  *      쓰기    POST {URL}  Content-Type: text/plain;charset=utf-8  body: JSON {action, room, …}
  *            (text/plain 이라 CORS preflight 가 없다. Apps Script 의 302 는 fetch 가 따라간다.)
- *      방 관리 POST {action:'addRoom', key, name, subtitle, color} / {action:'setRoom', key, id, …} → { ok, rooms, info }
+ *      방 관리 POST {action:'addRoom', name, subtitle, color, ownerName, pass?} / {action:'setRoom', key, id, …} → { ok, rooms, info }
  *
  *  응답은 { ok:true, … } 또는 { ok:false, error:'code', message }.
  *
@@ -21,6 +21,18 @@
  *    api.load()               → 지금 방 데이터 (예전과 같은 모양). api.info 에 방 이름·색.
  *    api.send(action, body)   → { room, info } (방 관리는 { rooms, info })
  *
+ *  방장 · 부방장 (방마다, 로그인 없이 "열쇠"로):
+ *    열쇠는 서버가 만든 'VM-ABCD-EFGH-JKLM'. 만들 때 응답에 딱 한 번 오고, 이 기기 localStorage('jamiro-keys')에
+ *    방마다 { key, role } 로 기억한다. 그 방에 읽기·쓰기를 보낼 때 key 를 자동으로 실어 보낸다.
+ *    api.send('addRoom', { name, subtitle, color, ownerName, pass? })  누구나. 만든 사람이 방장 → res.ownerKey (기억해 둠)
+ *    api.send('claimRoom', { ownerName })        방장 없는 방 맡기 → res.ownerKey (기억해 둠)
+ *    api.send('setVice', { viceName })           방장만. res.viceKey 는 기억하지 않는다 (부방장에게 보낼 것). '' 이면 해제.
+ *    api.send('rekey', {})                        방장만. 내 열쇠 새로 → res.ownerKey (기억해 둠, 예전 것은 끝)
+ *    api.useKey(key)                              휴대폰을 바꿨을 때 열쇠 넣기 → 'owner'|'vice'|'master'
+ *    api.keyFor(id) / api.role(id) / api.dropKey(id)
+ *    방 읽기 응답에 role 이 오고, 열쇠가 더 안 맞으면(keyBad · bad_key) 이 기기에서 잊는다 → api.keyDropped = 방 id
+ *    체험 모드도 같은 규칙: 열쇠는 이 기기 안에서만, 체험 서버 쪽에는 소금 친 SHA-256 만.
+ *
  *  자물쇠(방 비밀번호):
  *    방 읽기는 POST {action:'room', room, voter, ticket?, key?, pass?} — 쓰기와 같은 text/plain 이라 preflight 가 없고,
  *    비밀번호가 주소(서버 로그·방문 기록)에 남지 않는다.
@@ -28,11 +40,12 @@
  *    다음부터 읽기·쓰기에 실어 보낸다. 방장이 비밀번호를 바꾸면 ticket 이 안 맞아서 error:'locked'(stale) → 다시 묻는다.
  *    api.load({ pass })   잠금 화면에서 적은 비밀번호로 열기
  *    api.forget(id)       이 기기에서 잠그기(로그아웃)
- *    api.send('setLock', { key, pass })   방장: 걸기·바꾸기, pass '' 면 떼기. addRoom 에도 pass(선택).
+ *    api.send('setLock', { pass })   방장·부방장: 걸기·바꾸기, pass '' 면 떼기. addRoom 에도 pass(선택).
  *    선반 목록의 잠긴 방은 { …, locked:true, next:null, cover:null } (숫자·날짜·사진 없이).
  *    체험 모드도 같은 규칙: SubtleCrypto SHA-256 으로 소금 친 해시만 이 기기에 저장, 10분에 10번까지.
+ *    체험 모드 문 앞의 [이 기기에서 자물쇠 떼기]는 api.demoUnseal() (체험 모드에만 있다).
  *
- *  LP 꾸미기(판 커버 사진): api.send('setCover', { target:'room'|'song', songId?, image?, meta, remove?, key? })
+ *  LP 꾸미기(판 커버 사진): api.send('setCover', { target:'room'|'song', songId?, image?, meta, remove? })  (열쇠는 자동)
  *    서버: 사진은 구글 드라이브, 화면에는 cover:{ url, meta } (info.cover · rooms[].cover · songs[].cover)
  *    체험 모드: 600px 로 줄인 사진(data URL)을 이 기기 localStorage 에. 공간이 모자라면 error:'quota'.
  */
@@ -132,6 +145,51 @@ async function newLock(pass) {
   crypto.getRandomValues(a);
   const salt = Array.from(a, (b) => b.toString(16).padStart(2, '0')).join('');
   return { lockSalt: salt, lockHash: await lockHashOf(salt, pass) };
+}
+
+/* ------------------------------------------------------------------ 방장 열쇠 (Code.gs 와 같은 규칙) */
+
+const KEY_ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 0·O·1·I 없이
+const KEY_LEN = 12;
+function newKey() {
+  const a = new Uint8Array(KEY_LEN);
+  crypto.getRandomValues(a);
+  const s = Array.from(a, (b) => KEY_ABC[b & 31]).join('');
+  return 'VM-' + s.slice(0, 4) + '-' + s.slice(4, 8) + '-' + s.slice(8, 12);
+}
+/** 적은 열쇠 → 글자 12개 (대소문자·띄어쓰기·- 상관없이). 모양이 아니면 ''. */
+export function keyCore(k) {
+  let s = String(k == null ? '' : k).slice(0, 64).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (s.length === KEY_LEN + 2 && s.startsWith('VM')) s = s.slice(2);
+  if (s.length !== KEY_LEN || [...s].some((c) => !KEY_ABC.includes(c))) return '';
+  return s;
+}
+/** 보기 좋게: VM-ABCD-EFGH-JKLM (모양이 아니면 적은 그대로) */
+export function prettyKey(k) {
+  const c = keyCore(k);
+  return c ? 'VM-' + c.slice(0, 4) + '-' + c.slice(4, 8) + '-' + c.slice(8) : String(k || '').trim();
+}
+/** 붙여 넣은 글(카톡 메시지 통째로도)에서 열쇠 꺼내기. 없으면 적은 그대로(마스터 열쇠일 수 있다). */
+export function extractKey(text) {
+  const t = String(text == null ? '' : text);
+  const m = /VM[\s-]*([A-Z0-9]{4})[\s-]*([A-Z0-9]{4})[\s-]*([A-Z0-9]{4})(?![A-Z0-9])/i.exec(t);
+  if (m && keyCore(m[1] + m[2] + m[3])) return prettyKey(m[1] + m[2] + m[3]);
+  return keyCore(t) ? prettyKey(t) : t.trim();
+}
+const keyHashOf = (salt, core) => sha256Hex(salt + ':key:' + core);
+async function newSecret(key) {
+  const a = new Uint8Array(16);
+  crypto.getRandomValues(a);
+  const salt = Array.from(a, (b) => b.toString(16).padStart(2, '0')).join('');
+  return { salt, hash: await keyHashOf(salt, keyCore(key)) };
+}
+/** 체험 모드: 이 열쇠가 이 방에서 누구인가 (마스터 열쇠는 없다) */
+async function roleOf(r, key) {
+  const core = keyCore(key);
+  if (!r || !core) return '';
+  if (r.ownerHash && (await keyHashOf(r.ownerSalt, core)) === r.ownerHash) return 'owner';
+  if (r.viceHash && (await keyHashOf(r.viceSalt, core)) === r.viceHash) return 'vice';
+  return '';
 }
 
 const TIMEOUT_MS = 15000;
@@ -244,6 +302,13 @@ export function sanitize(store, voter) {
   };
 }
 
+/** 방장·부방장인지 (b._role 은 send 가 열쇠로 미리 알아 둔다). 아니면 bad_key / not_manager(또는 noKey 코드) */
+function needManager(b, noKey) {
+  if (b._role) return b._role;
+  if (b._key) fail('bad_key');
+  fail(noKey || 'not_manager');
+}
+
 /** 체험 모드 서버. 실제 서버와 같은 검증·소유권 규칙. */
 function reduce(store, b) {
   const voter = clean(b.voter, 64);
@@ -300,7 +365,7 @@ function reduce(store, b) {
       const s = store.songs.find((x) => x.id === b.songId);
       const sl = s && s.slots[b.part];
       if (!sl) fail('not_found');
-      if (!(voter && sl.voter === voter)) fail('not_owner');
+      if (!(voter && sl.voter === voter)) needManager(b, 'not_owner'); // 남의 자리는 방장·부방장만
       delete s.slots[b.part];
       return;
     }
@@ -320,7 +385,7 @@ function reduce(store, b) {
     case 'removeSong': {
       const i = store.songs.findIndex((x) => x.id === b.songId);
       if (i < 0) fail('not_found');
-      if (!(voter && store.songs[i].voter === voter)) fail('not_owner');
+      if (!(voter && store.songs[i].voter === voter)) needManager(b, 'not_owner'); // 남의 곡은 방장·부방장만
       store.songs.splice(i, 1);
       return;
     }
@@ -330,10 +395,33 @@ function reduce(store, b) {
       store.suggestions.unshift({ name: name || '익명', text, private: !!b.private, at: new Date().toISOString() });
       return;
     }
-    case 'adminCheck':
-    case 'setNotice':
-    case 'setEvent':
-      fail('demo_admin');
+    case 'setNotice': {
+      needManager(b);
+      const month = clean(b.month, 7), text = clean(b.text, LIM.text);
+      if (!isMonth(month)) fail('invalid');
+      store.notices = store.notices || {};
+      if (text) store.notices[month] = text; else delete store.notices[month];
+      return;
+    }
+    case 'setEvent': {
+      needManager(b);
+      const ev = store.events.find((e) => e.id === String(b.id || ''));
+      if (!ev) fail('not_found');
+      const nd = clean(b.date, 10);
+      if (ev.kind !== 'flash' && nd && !isDate(nd)) fail('invalid', '날짜를 확인해 주세요');
+      if (ev.kind !== 'flash') ev.date = nd;
+      if (ev.kind === 'flash' && b.voteFrom != null) {
+        const vf = clean(b.voteFrom, 7), vt = clean(b.voteTo, 7) || vf;
+        const okM = (m) => !m || isMonth(m);
+        if (!okM(vf) || !okM(vt) || (vf && vt < vf)) fail('invalid', '투표 달을 확인해 주세요');
+        ev.voteFrom = vf; ev.voteTo = vf ? vt : '';
+      }
+      ev.time = clean(b.time, LIM.time);
+      ev.place = clean(b.place, LIM.place);
+      ev.status = clean(b.status, LIM.status);
+      store.eventsEdited = true; // 첫 방도 이제 EVENTS 대신 여기서 고친 일정을 따른다
+      return;
+    }
     default:
       fail('invalid', '알 수 없는 요청이에요');
   }
@@ -351,11 +439,16 @@ function normColor(v) {
 }
 function roomInfo(r) {
   const color = normColor(r.color) || 'orange';
-  return { id: r.id, name: r.name || r.id, subtitle: r.subtitle || '', color, colorHex: ROOM_COLORS[color], order: Number(r.order) || 0, cover: coverOut(r.cover), locked: !!r.lockHash };
+  return {
+    id: r.id, name: r.name || r.id, subtitle: r.subtitle || '', color, colorHex: ROOM_COLORS[color], order: Number(r.order) || 0, cover: coverOut(r.cover), locked: !!r.lockHash,
+    hasOwner: !!r.ownerHash, ownerName: r.ownerHash ? r.ownerName || '방장' : '', viceName: r.viceHash ? r.viceName || '부방장' : '',
+  };
 }
-/** 잠긴 방 밖에서 보이는 것 (Code.gs sealed_ 와 같다) */
+/** 잠긴 방 밖에서 보이는 것 (Code.gs sealed_ 와 같다: 사진·숫자·방장 이름 없이) */
 function sealedInfo(r) {
-  return { ...roomInfo(r), cover: null, locked: true };
+  const o = { ...roomInfo(r), cover: null, locked: true };
+  delete o.hasOwner; delete o.ownerName; delete o.viceName;
+  return o;
 }
 const byOrder = (a, b) => (Number(a.order) || 0) - (Number(b.order) || 0) || (a.name < b.name ? -1 : 1);
 
@@ -374,39 +467,8 @@ export function roomStats(store) {
   };
 }
 
-/** 체험 모드 방 관리 (서버에서는 방장 비밀번호가 필요해요. 체험 모드는 이 기기 안이라 묻지 않아요) */
-function reduceRooms(db, b) {
-  if (b.action === 'addRoom') {
-    const name = clean(b.name, ROOM_LIM.name);
-    if (!name) fail('invalid', '방 이름을 적어 주세요');
-    const color = b.color ? normColor(b.color) : 'orange';
-    if (!color) fail('invalid', '색은 orange, mustard, mint, lavender 중에서 골라 주세요');
-    let id = clean(b.id, 24).toLowerCase();
-    if (id && !/^[a-z0-9][a-z0-9-]{1,23}$/.test(id)) fail('invalid', '방 id 는 영문 소문자·숫자·- 로 2~24자예요');
-    if (!id) id = 'room-' + Math.random().toString(36).slice(2, 8);
-    if (db.rooms.some((r) => r.id === id)) fail('invalid', '이미 있는 방 id 예요');
-    const order = db.rooms.reduce((m, r) => Math.max(m, Number(r.order) || 0), 0) + 1;
-    const row = { id, name, subtitle: clean(b.subtitle, ROOM_LIM.subtitle), color, order, active: true, ...(b._lock || {}) };
-    db.rooms.push(row);
-    db.data[id] = seed(NEW_ROOM_EVENTS);
-    return row;
-  }
-  if (b.action === 'setLock') {
-    const lr = db.rooms.find((x) => x.id === clean(b.room || b.id, 24));
-    if (!lr) fail('no_room');
-    if (b._lock) Object.assign(lr, b._lock); else { delete lr.lockHash; delete lr.lockSalt; }
-    return lr;
-  }
-  // setRoom
-  const r = db.rooms.find((x) => x.id === clean(b.id, 24));
-  if (!r) fail('no_room');
-  if (b.name != null) { const n = clean(b.name, ROOM_LIM.name); if (!n) fail('invalid', '방 이름을 적어 주세요'); r.name = n; }
-  if (b.subtitle != null) r.subtitle = clean(b.subtitle, ROOM_LIM.subtitle);
-  if (b.color != null) { const c = normColor(b.color); if (!c) fail('invalid', '색은 orange, mustard, mint, lavender 중에서 골라 주세요'); r.color = c; }
-  if (b.order != null) { const o = Number(b.order); if (!isFinite(o)) fail('invalid'); r.order = o; }
-  if (b.active != null) r.active = b.active === true || /^(true|y|yes|1|o)$/i.test(String(b.active));
-  return r;
-}
+const ROOM_ACTIONS = ['addRoom', 'setRoom', 'setLock', 'claimRoom', 'setVice', 'rekey'];
+const ROOM_CAP = 30;
 
 /* ------------------------------------------------------------------ 어댑터 */
 
@@ -417,6 +479,7 @@ const writeJson = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); 
 const DEMO_KEY_V1 = 'jamiro-demo-room-v1'; // 방이 하나뿐이던 때 → jamiro 방으로 옮긴다
 const DEMO_FAIL_KEY = 'jamiro-demo-lockfail'; // 체험 모드: 방마다 틀린 횟수 { [방 id]: { n, t } }
 const PASS_KEY = 'jamiro-pass';               // 이 기기에 기억한 출입증 { [방 id]: ticket }
+const KEYS_KEY = 'jamiro-keys';               // 이 기기에 기억한 방장·부방장 열쇠 { [방 id]: { key, role } }
 
 function createDemo(voter) {
   let mem = null;
@@ -432,7 +495,8 @@ function createDemo(voter) {
       const s = mem.data[r.id];
       if (!s || !Array.isArray(s.songs)) mem.data[r.id] = seed(r.id === DEFAULT_ROOM ? EVENTS : NEW_ROOM_EVENTS);
     });
-    mem.data[DEFAULT_ROOM].events = EVENTS.map((e) => ({ ...e })); // 첫 방 일정은 늘 위 EVENTS 를 따른다
+    // 첫 방 일정은 늘 위 EVENTS 를 따른다 (방장이 화면에서 합주 정보를 고친 뒤에는 그걸 따른다)
+    if (!mem.data[DEFAULT_ROOM].eventsEdited) mem.data[DEFAULT_ROOM].events = EVENTS.map((e) => ({ ...e }));
     return mem;
   };
   const write = (db, strict) => {
@@ -450,14 +514,16 @@ function createDemo(voter) {
     return r;
   };
   const list = (db) => db.rooms.filter((r) => r.active !== false).sort(byOrder).map((r) => (r.lockHash ? { ...sealedInfo(r), next: null } : { ...roomInfo(r), ...roomStats(db.data[r.id]) }));
-  /* 잠긴 방 문 앞 (Code.gs gate_ 와 같다). 체험 모드는 방장 비밀번호가 없어서 pass · ticket 만. */
+  /* 잠긴 방 문 앞 (Code.gs gate_ 와 같다). pass · ticket · 그 방 열쇠(key, 문에 적어도 된다). */
   const gate = async (r, c) => {
     if (!r.lockHash) return '';
     const ticket = await ticketOf(r);
     if (c.ticket && c.ticket === ticket) return ticket;
+    if (c.key && (await roleOf(r, c.key))) return ticket;
     const pass = String(c.pass == null ? '' : c.pass).replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 64);
     const door = sealedInfo(r);
     if (!pass) fail('locked', '잠긴 방이에요', { info: door, stale: !!c.ticket });
+    if (await roleOf(r, pass)) return ticket;
     const fails = readJson(DEMO_FAIL_KEY);
     const now = Date.now();
     let f = fails[r.id] && now - fails[r.id].t < LOCK_WINDOW_MS ? fails[r.id] : { n: 0, t: now };
@@ -468,6 +534,77 @@ function createDemo(voter) {
     await wait(400);
     if (f.n >= LOCK_TRIES) fail('too_many', '너무 여러 번 틀렸어요', { info: door });
     fail('locked', '비밀번호가 달라요', { info: door, wrong: true, left: LOCK_TRIES - f.n });
+  };
+  /** 방장 일 문지기 (Code.gs requireManager_ 와 같다) */
+  const requireManager = async (r, key, ownerOnly) => {
+    const role = key ? await roleOf(r, key) : '';
+    if (!role) { if (key) { await wait(400); fail('bad_key'); } fail('not_manager'); }
+    if (ownerOnly && role !== 'owner') fail('owner_only', '방장만 할 수 있어요');
+    return role;
+  };
+  /** 방 관리 (Code.gs roomAdmin_ 와 같다). { row, ownerKey?, viceKey?, role? } */
+  const roomAction = async (db, action, b, room) => {
+    const key = b.key || b.adminKey || '';
+    if (action === 'addRoom') {
+      const name = clean(b.name, ROOM_LIM.name);
+      if (!name) fail('invalid', '방 이름을 적어 주세요');
+      const ownerName = clean(b.ownerName, LIM.name);
+      if (!ownerName) fail('invalid', '방장 닉네임을 적어 주세요');
+      const color = b.color ? normColor(b.color) : 'orange';
+      if (!color) fail('invalid', '색은 orange, mustard, mint, lavender 중에서 골라 주세요');
+      const pass = lockPass(b.pass, true);
+      if (db.rooms.filter((r) => r.active !== false).length >= ROOM_CAP) fail('room_cap', '선반이 꽉 찼어요. 안 쓰는 방을 닫아야 새 방을 꽂을 수 있어요');
+      let id;
+      do { id = 'room-' + Math.random().toString(36).slice(2, 8); } while (db.rooms.some((r) => r.id === id));
+      const order = db.rooms.reduce((m, r) => Math.max(m, Number(r.order) || 0), 0) + 1;
+      const ownerKey = newKey(), sec = await newSecret(ownerKey);
+      const row = { id, name, subtitle: clean(b.subtitle, ROOM_LIM.subtitle), color, order, active: true, ownerName, ownerHash: sec.hash, ownerSalt: sec.salt };
+      if (pass) Object.assign(row, await newLock(pass));
+      db.rooms.push(row);
+      db.data[id] = seed(NEW_ROOM_EVENTS);
+      return { row, ownerKey, role: 'owner' };
+    }
+    const id = clean(action === 'setRoom' ? (b.id || b.room || room) : (b.room || b.id || room), 24);
+    const r = db.rooms.find((x) => x.id === id);
+    if (!r) fail('no_room');
+    if (action === 'claimRoom') {
+      if (r.active === false) fail('no_room');
+      await gate(r, b);
+      if (r.ownerHash) fail('has_owner', '이미 방장이 있는 방이에요');
+      const n = clean(b.ownerName || b.name, LIM.name);
+      if (!n) fail('invalid', '방장 닉네임을 적어 주세요');
+      const ownerKey = newKey(), sec = await newSecret(ownerKey);
+      Object.assign(r, { ownerName: n, ownerHash: sec.hash, ownerSalt: sec.salt });
+      return { row: r, ownerKey, role: 'owner' };
+    }
+    const role = await requireManager(r, key, action === 'setVice' || action === 'rekey');
+    if (action === 'setVice') {
+      const vn = clean(b.viceName != null ? b.viceName : b.name, LIM.name);
+      if (!vn) { delete r.viceName; delete r.viceHash; delete r.viceSalt; return { row: r, role }; }
+      const viceKey = newKey(), sec = await newSecret(viceKey);
+      Object.assign(r, { viceName: vn, viceHash: sec.hash, viceSalt: sec.salt });
+      return { row: r, viceKey, role };
+    }
+    if (action === 'rekey') {
+      const ownerKey = newKey(), sec = await newSecret(ownerKey);
+      Object.assign(r, { ownerName: clean(b.ownerName, LIM.name) || r.ownerName, ownerHash: sec.hash, ownerSalt: sec.salt });
+      return { row: r, ownerKey, role };
+    }
+    if (action === 'setLock') {
+      const p = lockPass(b.pass, true);
+      if (p) Object.assign(r, await newLock(p)); else { delete r.lockHash; delete r.lockSalt; }
+      return { row: r, role };
+    }
+    // setRoom
+    if (b.name != null) { const n = clean(b.name, ROOM_LIM.name); if (!n) fail('invalid', '방 이름을 적어 주세요'); r.name = n; }
+    if (b.subtitle != null) r.subtitle = clean(b.subtitle, ROOM_LIM.subtitle);
+    if (b.color != null) { const c = normColor(b.color); if (!c) fail('invalid', '색은 orange, mustard, mint, lavender 중에서 골라 주세요'); r.color = c; }
+    if (b.order != null) fail('owner_only', '판 순서는 시트에서 바꿔요');
+    if (b.active != null) {
+      if (role !== 'owner') fail('owner_only', '방을 닫는 건 방장만 할 수 있어요');
+      r.active = b.active === true || /^(true|y|yes|1|o)$/i.test(String(b.active));
+    }
+    return { row: r, role };
   };
   return {
     mode: 'demo',
@@ -482,30 +619,47 @@ function createDemo(voter) {
       const db = read();
       const r = roomOf(db, room);
       const ticket = await gate(r, creds);
-      return { room: sanitize(db.data[r.id], voter), info: roomInfo(r), ticket };
+      const res = { room: sanitize(db.data[r.id], voter), info: roomInfo(r), ticket };
+      if (creds.key) { res.role = await roleOf(r, creds.key); if (!res.role) res.keyBad = true; }
+      return res;
+    },
+    /** 체험 모드 문 앞: 이 기기에서 자물쇠 떼기 (비밀번호를 잊었을 때) */
+    async unseal(room) {
+      const db = JSON.parse(JSON.stringify(read()));
+      const r = roomOf(db, room);
+      delete r.lockHash; delete r.lockSalt;
+      write(db);
+      return { rooms: list(db), info: roomInfo(r) };
     },
     async send(action, payload, room) {
       await wait(220);
+      mem = null;
       const db = JSON.parse(JSON.stringify(read()));
-      if (action === 'addRoom' || action === 'setRoom' || action === 'setLock') {
-        // 체험 모드 방 관리는 이 기기 누구나 (서버에서는 방장 비밀번호)
-        const b = { ...payload, action, room: payload.room || room };
-        if (action !== 'setRoom') { const p = lockPass(payload.pass, true); if (p) b._lock = await newLock(p); }
-        const r = reduceRooms(db, b);
+      const key = payload.key || payload.adminKey || '';
+      if (ROOM_ACTIONS.includes(action)) {
+        const out = await roomAction(db, action, payload, room);
         write(db);
-        return { rooms: list(db), info: roomInfo(r) };
+        const res = { rooms: list(db), info: roomInfo(out.row) };
+        ['ownerKey', 'viceKey', 'role'].forEach((k) => { if (out[k]) res[k] = out[k]; });
+        return res;
+      }
+      if (action === 'managerCheck' || action === 'adminCheck') {
+        const r = roomOf(db, room);
+        return { role: await requireManager(r, key), info: roomInfo(r) };
       }
       const r = roomOf(db, room);
       await gate(r, payload);
+      const role = key ? await roleOf(r, key) : '';
       const store = db.data[r.id];
       if (action === 'setCover') {
-        // 체험 모드: 방 커버는 이 기기 누구나, 곡 커버는 올린 사람만
+        // 방 커버는 방장·부방장, 곡 커버는 올린 사람 또는 방장·부방장 (서버와 같다)
         let obj = r;
+        const b = { _role: role, _key: !!key };
         if (payload.target === 'song') {
           obj = store.songs.find((x) => x.id === payload.songId);
           if (!obj) fail('not_found');
-          if (!(voter && obj.voter === voter)) fail('not_owner');
-        }
+          if (!(voter && obj.voter === voter)) needManager(b, 'not_owner');
+        } else needManager(b);
         if (payload.remove) delete obj.cover;
         else {
           let url = obj.cover && obj.cover.url;
@@ -522,7 +676,8 @@ function createDemo(voter) {
         if (!write(db, true)) fail('quota');
         return { room: sanitize(store, voter), info: roomInfo(r) };
       }
-      reduce(store, { ...payload, action, voter });
+      if (key && !role && ['setNotice', 'setEvent'].includes(action)) await wait(400);
+      reduce(store, { ...payload, action, voter, _role: role, _key: !!key });
       store.updatedAt = new Date().toISOString();
       write(db);
       return { room: sanitize(store, voter), info: roomInfo(r) };
@@ -563,7 +718,7 @@ function createLive(baseUrl, voter) {
       // 방 읽기도 POST(text/plain): preflight 없이, 비밀번호·출입증이 주소에 남지 않게
       const body = JSON.stringify({ action: 'room', room, voter, ...creds });
       const data = await fetchJson(baseUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body, cache: 'no-store' });
-      return { room: data.room, info: data.info || null, ticket: data.ticket || '' };
+      return { room: data.room, info: data.info || null, ticket: data.ticket || '', role: data.role || '', keyBad: !!data.keyBad };
     },
     async send(action, payload, room) {
       const body = JSON.stringify({ ...payload, action, room, voter });
@@ -588,11 +743,15 @@ export function createApi(url) {
   const passes = () => readJson(PASS_KEY);
   const ticketFor = (id) => passes()[id] || '';
   const remember = (id, t) => { const all = passes(); if (t) all[id] = t; else delete all[id]; writeJson(PASS_KEY, all); };
+  const keys = () => readJson(KEYS_KEY);
+  const keyFor = (id) => { const k = keys()[id]; return k && k.key ? k : null; };
+  const saveKey = (id, key, role) => { const all = keys(); if (key) all[id] = { key, role: role || 'owner' }; else delete all[id]; writeJson(KEYS_KEY, all); };
   const api = {
     mode: impl.mode,
     voter,
-    info: null,   // 지금 방 { id, name, subtitle, color, colorHex, order } — load/send 뒤에 채워진다
+    info: null,   // 지금 방 { id, name, subtitle, color, colorHex, order, locked, hasOwner, ownerName, viceName } — load/send 뒤에 채워진다
     rooms: null,  // 마지막으로 받은 방 목록
+    keyDropped: '', // 열쇠가 더 안 맞아서 방금 잊은 방 id (화면이 한 번 알리고 비운다)
     get currentRoom() { return room; },
     set currentRoom(id) {
       room = String(id || '');
@@ -604,47 +763,74 @@ export function createApi(url) {
       this.rooms = list;
       return list;
     },
-    adminKey: '',  // 방장으로 들어와 있으면 화면이 채운다 → 잠긴 방도 그냥 열린다
     /** 이 기기에 이 방 출입증이 있나 */
     hasPass(id) { return !!ticketFor(id || room); },
     /** 이 기기에서 잠그기(로그아웃) */
     forget(id) { remember(id || room, ''); },
+    /** 이 기기가 가진 그 방 열쇠 { key, role } 또는 null */
+    keyFor(id) { return keyFor(id || room); },
+    /** 이 기기가 그 방에서 누구인가: 'owner' | 'vice' | 'master' | '' */
+    role(id) { const k = keyFor(id || room); return k ? k.role : ''; },
+    /** 이 기기에서 열쇠 빼기 */
+    dropKey(id) { saveKey(id || room, ''); },
+    /** 열쇠 넣기 (휴대폰을 바꿨을 때): 서버에 확인하고 맞으면 기억 → role */
+    async useKey(key) {
+      if (!room) throw new ApiError('no_room');
+      const k = extractKey(key).slice(0, 200);
+      if (!k) throw new ApiError('invalid', '열쇠를 붙여 주세요');
+      const res = await impl.send('managerCheck', { key: k, ticket: ticketFor(room) || undefined }, room);
+      saveKey(room, k, res.role);
+      if (res.info && res.info.id === room) this.info = { ...(this.info || {}), ...res.info };
+      return res.role;
+    },
     /** 지금 방 데이터 (예전 room 모양 그대로). opts.pass: 잠금 화면에서 적은 비밀번호 */
     async load(opts = {}) {
       if (!room) throw new ApiError('no_room');
       const asked = room;
       const ticket = ticketFor(asked);
+      const mine = keyFor(asked);
       const creds = {};
       if (opts.pass) creds.pass = opts.pass;
       else if (ticket) creds.ticket = ticket;
-      if (this.adminKey) creds.key = this.adminKey;
+      if (mine) creds.key = mine.key; // 방장·부방장은 잠긴 방도 그냥 열린다
       let res;
       try {
         res = await impl.load(asked, creds);
       } catch (e) {
-        if (e.code === 'locked' && creds.ticket) { remember(asked, ''); e.stale = true; } // 방장이 비밀번호를 바꿨다
+        if (e.code === 'locked' && creds.ticket) { remember(asked, ''); e.stale = true; } // 비밀번호가 바뀌었다
         if ((e.code === 'locked' || e.code === 'too_many') && e.info && asked === room) this.info = e.info;
         throw e;
       }
       if (res.ticket) remember(asked, res.ticket); else if (ticket && res.info && !res.info.locked) remember(asked, '');
+      if (mine) {
+        if (res.keyBad) { saveKey(asked, ''); this.keyDropped = asked; } // 새 열쇠로 바뀌었거나 해제됐다
+        else if (res.role && res.role !== mine.role) saveKey(asked, mine.key, res.role);
+      }
       if (asked === room && res.info) this.info = res.info;
       return res.room;
     },
-    /** 쓰기. 방 관리(addRoom/setRoom/setLock)가 아니면 지금 방에 쓴다. 잠긴 방이면 출입증을 실어 보낸다. */
+    /** 쓰기. addRoom 이 아니면 지금 방에 쓴다. 잠긴 방이면 출입증, 방장·부방장이면 열쇠를 실어 보낸다. */
     async send(action, payload) {
-      const admin = action === 'addRoom' || action === 'setRoom';
-      if (!admin && !room) throw new ApiError('no_room');
+      const fresh = action === 'addRoom';
+      if (!fresh && !room) throw new ApiError('no_room');
       const body = { ...payload };
-      const ticket = admin ? '' : ticketFor(room);
+      const ticket = fresh ? '' : ticketFor(room);
       if (ticket && body.ticket == null) body.ticket = ticket;
+      const mine = fresh ? null : keyFor(room);
+      const auto = !!mine && body.key == null;
+      if (auto) body.key = mine.key;
+      const at = room;
       let res;
       try {
         res = await impl.send(action, body, room);
       } catch (e) {
-        if (e.code === 'locked' && ticket) { remember(room, ''); e.stale = true; }
+        if (e.code === 'locked' && ticket) { remember(at, ''); e.stale = true; }
+        if (e.code === 'bad_key' && auto) { saveKey(at, ''); this.keyDropped = at; e.keyDropped = true; }
         throw e;
       }
       if (action === 'setLock' && res && res.info && !res.info.locked) remember(res.info.id, '');
+      // 방장 열쇠는 이 응답에 딱 한 번: 이 기기에 기억한다 (부방장 열쇠는 방장이 보낼 거라 기억하지 않는다)
+      if (res && res.ownerKey && res.info && res.role === 'owner') saveKey(res.info.id, res.ownerKey, 'owner');
       if (res && res.rooms) this.rooms = res.rooms;
       if (res && res.info && res.info.id === room) {
         this.info = res.info;
@@ -654,6 +840,7 @@ export function createApi(url) {
       return res;
     },
   };
+  if (impl.unseal) api.demoUnseal = async () => { const res = await impl.unseal(room); api.rooms = res.rooms; return res; };
   return api;
 }
 
@@ -669,9 +856,12 @@ export function errorText(err) {
     name_taken: '같은 이름으로 다른 분이 이미 남겼어요. 닉네임을 바꿔 주세요',
     not_owner: '내가 남긴 것만 바꿀 수 있어요',
     not_found: '이미 지워졌거나 바뀌었어요',
-    bad_key: '비밀번호가 맞지 않아요',
-    no_admin_key: '서버에 관리자 비밀번호가 아직 없어요. 안내서대로 ADMIN_KEY를 넣어 주세요',
-    demo_admin: '체험 모드에서는 관리자 기능이 꺼져 있어요. 서버를 연결하면 켜져요',
+    bad_key: '방장 열쇠가 맞지 않아요. 새 열쇠로 바뀌었을 수 있어요',
+    not_manager: '방장이나 부방장만 할 수 있어요',
+    owner_only: '방장만 할 수 있어요',
+    has_owner: '방금 다른 분이 이 방 방장이 됐어요',
+    room_cap: '선반이 꽉 찼어요. 안 쓰는 방을 닫아야 새 방을 꽂을 수 있어요',
+    too_many_rooms: '오늘은 방을 더 만들 수 없어요. 내일 다시 해 주세요',
     invalid: '입력을 다시 확인해 주세요',
     no_room: '없거나 닫힌 합주방이에요. 방을 다시 골라 주세요',
     quota: '이 기기에 사진을 더 담을 자리가 없어요. 다른 판의 사진을 되돌리고 다시 해 주세요',
@@ -681,7 +871,7 @@ export function errorText(err) {
     locked: '잠긴 방이에요. 비밀번호를 아는 멤버만 들어올 수 있어요',
     too_many: '너무 여러 번 틀렸어요. 10분쯤 뒤에 다시 해 주세요',
   };
-  if ((code === 'invalid' || code === 'drive') && err.message && err.message !== code) return err.message;
+  if (['invalid', 'drive', 'owner_only', 'room_cap', 'too_many_rooms'].includes(code) && err.message && err.message !== code) return err.message;
   return map[code] || (err && err.message) || '알 수 없는 문제가 생겼어요';
 }
 
