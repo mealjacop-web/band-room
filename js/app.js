@@ -13,7 +13,7 @@ const api = createApi(window.BAND_API_URL);
 const LIVE = api.mode === 'live';
 const REFRESH_MS = 45000;
 const STATUS_LABEL = { go: '갈게요', no: '못 가요', maybe: '고민 중' };
-const SECTIONS = ['front', 'crate', 'mine', 'kakao', 'flash', 'past', 'notes', 'desk'];
+const SECTIONS = ['front', 'crate', 'mine', 'kakao', 'flash', 'past', 'desk'];
 const PAPER = '#F2EADF', INK = '#1A1714';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -918,7 +918,7 @@ function renderRoom() {
   const ae = document.activeElement;
   const fk = ae && ae !== document.body && box.contains(ae) ? focusKey(ae) : null;
 
-  box.innerHTML = '<div class="room-grid"><div class="room-a">' + releaseHtml() + '</div><div class="room-b">' + guideHtml() + crateHtml() + mineHtml() + kakaoHtml() + flashHtml() + pastHtml() + notesHtml() + deskHtml() + '</div></div>' + signoff();
+  box.innerHTML = '<div class="room-grid"><div class="room-a">' + releaseHtml() + '</div><div class="room-b">' + guideHtml() + crateHtml() + mineHtml() + kakaoHtml() + flashHtml() + pastHtml() + deskHtml() + '</div></div>' + signoff();
 
   Object.entries(keep).forEach(([id, v]) => {
     const x = document.getElementById(id);
@@ -1211,7 +1211,6 @@ function indexSheet() {
     ['kakao', '카톡 송폼', '송폼 링크 한 번에 복사'],
     ['flash', '번개 투표', f && flashOpen(f) ? '토요일 투표 중' : '투표 준비 중'],
     ['past', '지난 발매', (R().archive || []).length + '장'],
-    ['notes', '건의함', '라이너 노트에 한 줄'],
     ['desk', '방장 책상', '화면 테마 · 관리자'],
   ];
   openSheet(sheetHead(info().name + ' 목차') + '<ol class="toc">' + rows.map((r, i) => '<li><a href="' + roomHash(null, r[0]) + '" data-act="toc"><span class="num toc-n">' + (i < 1 ? 'A' : i < 3 ? 'A' + (i + 1) : 'B' + (i - 2)) + '</span><span class="toc-t">' + r[1] + '</span><span class="toc-s">' + esc(r[2]) + '</span></a></li>').join('') + '</ol>' +
