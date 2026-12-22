@@ -1,0 +1,18 @@
+{
+  "name": "(주)베로메로음향산업 합주예약시스템",
+  "short_name": "베로메로 합주",
+  "description": "합주방 판을 꺼내 참석 응답하고, 곡 판을 뒤집어 빈 파트에 이름을 적어요.",
+  "lang": "ko",
+  "start_url": "./#shelf",
+  "scope": "./",
+  "id": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F2EADF",
+  "theme_color": "#F2EADF",
+  "icons": [
+    { "src": "assets/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "assets/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
