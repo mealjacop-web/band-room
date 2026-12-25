@@ -1,0 +1,30 @@
+# 사이트 올리기 + 방마다 링크 미리보기 그림 (30분마다 새로)
+name: pages
+on:
+  push: { branches: [main] }
+  schedule: [{ cron: '7,37 * * * *' }]
+  workflow_dispatch:
+permissions: { contents: read, pages: write, id-token: write }
+concurrency: { group: pages, cancel-in-progress: false }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: mkdir _site && rsync -a --exclude .git --exclude .github --exclude _site ./ _site/
+      - name: 링크 미리보기
+        continue-on-error: true
+        run: |
+          cd "$RUNNER_TEMP" && npm i --no-save --silent playwright@1.66.1 && npx playwright install --with-deps chromium >/dev/null
+          cd "$GITHUB_WORKSPACE" && SITE=https://band.veromero.kr/ OUT=_site PW="$RUNNER_TEMP/node_modules/playwright/index.mjs" node .github/og.mjs
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: _site }
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: '${{ steps.d.outputs.page_url }}' }
+    steps:
+      - id: d
+        uses: actions/deploy-pages@v4
